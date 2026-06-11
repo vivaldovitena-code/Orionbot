@@ -1,0 +1,10 @@
+Third-party dependencies keep their own licenses.
+
+Primary runtime dependencies:
+
+- discord.py: MIT
+- python-dotenv: BSD-3-Clause
+- aiohttp: Apache-2.0
+- asyncpg: Apache-2.0
+- redis-py: MIT
+- sentry-sdk: MIT
