@@ -1386,7 +1386,7 @@ class ConfirmacaoView(discord.ui.View):
             return
 
         embed = discord.Embed(
-            title="Limpeza em andamento...",
+            title="Limpeza em andamento <a:28213ttsloading:1513668106805837975> " ,
             description="Aguarde. O painel sera atualizado ao terminar.",
             color=0x5865F2,
         )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
 from datetime import timedelta
@@ -10,7 +11,6 @@ from discord.ext import commands
 
 from bot.utils.panels import (
     SectionConfigView,
-    build_section_panel,
     EditJsonButton,
     ToggleEnabledButton,
     ResetButton,
@@ -18,7 +18,7 @@ from bot.utils.panels import (
 from bot.exts.backend.menu import BackToModuleButton, HomeButton
 
 # ---------------------------------------------------------------------------
-# Registo no menu de filtragem
+# Registo
 # ---------------------------------------------------------------------------
 
 MENU_INFO = []
@@ -31,13 +31,14 @@ DESCRIPTION = (
 )
 
 DEFAULTS: dict[str, Any] = {
-    "block_links":        False,
-    "block_invites":      False,
-    "exempt_roles":       [],
-    "exempt_channels":    [],
-    "log_channel_id":     None,
-    "punishment":         "delete",
-    "timeout_duration":   600,
+    "block_links":      False,
+    "block_invites":    False,
+    "exempt_roles":     [],
+    "exempt_channels":  [],
+    "exempt_members":   [],
+    "log_channel_id":   None,
+    "punishment":       "delete",
+    "timeout_duration": 600,
 }
 
 # ---------------------------------------------------------------------------
@@ -130,85 +131,53 @@ def _fetch_config(bot: Any, guild_id: int) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Builder do embed — estrutura visual em tempo real
-#
-#  [Administrador]
-#    @utilizador (id)
-#
-#  [Informacoes]
-#    Status Ant Link:    🟢 (Ativado) / 🔴 (Desativado)
-#    Status Ant Invite:  🟢 (Ativado) / 🔴 (Desativado)
-#    Cargos Protegidos:  Nenhum / lista de nomes
-#    Canais Permitidos:  n
-#    Acao ao detectar:   `apagar`
-#
-#  [Observacoes]
-#    texto explicativo fixo
+# Builder do embed principal
 # ---------------------------------------------------------------------------
 
-async def build_panel(
-    guild: discord.Guild,
-    bot: Any,
-    config: Any,
-    owner_id: int | None = None,
-) -> discord.Embed:
+async def build_panel(guild: discord.Guild, bot: Any, config: Any) -> discord.Embed:
     cfg = _cfg(bot, guild.id)
 
     block_links   = cfg["block_links"]
     block_invites = cfg["block_invites"]
     exempt_roles  = cfg["exempt_roles"]
     exempt_chans  = cfg["exempt_channels"]
+    exempt_members = cfg["exempt_members"]
     punishment    = cfg["punishment"]
 
-    # Nomes dos cargos protegidos
-    if exempt_roles:
-        role_names = [
-            (guild.get_role(r).name if guild.get_role(r) else str(r))
-            for r in exempt_roles
-        ]
-        roles_text = ", ".join(role_names)
-    else:
-        roles_text = "Nenhum"
-
-    # Texto da acao
     pun_labels = {
-        "delete":  "apagar",
-        "kick":    "expulsar",
-        "ban":     "banir",
-        "timeout": "silenciar",
+        "delete":  "Apagar mensagem",
+        "kick":    "Expulsar membro",
+        "ban":     "Banir membro",
+        "timeout": "Silenciar membro",
     }
     pun_text = pun_labels.get(punishment, punishment)
 
-    link_status   = "🟢 (Ativado)"   if block_links   else "🔴 (Desativado)"
-    invite_status = "🟢 (Ativado)"   if block_invites else "🔴 (Desativado)"
+    log_text = "Nao configurado"
+    if cfg["log_channel_id"]:
+        ch = guild.get_channel(cfg["log_channel_id"])
+        log_text = ch.mention if ch else f"ID {cfg['log_channel_id']}"
 
-    info_value = (
-        f"Status Ant Link:    {link_status}\n"
-        f"Status Ant Invite:  {invite_status}\n"
-        f"Cargos Protegidos:  {roles_text}\n"
-        f"Canais Permitidos:  {len(exempt_chans)}\n"
-        f"Acao ao detectar:   `{pun_text}`"
+    embed = discord.Embed(title=TITLE, color=0xFFFFFF)
+
+    embed.add_field(name="Anti-Link",       value="Ativado" if block_links   else "Desativado", inline=True)
+    embed.add_field(name="Anti-Invite",     value="Ativado" if block_invites else "Desativado", inline=True)
+    embed.add_field(name="Accao",           value=pun_text,                                      inline=True)
+    embed.add_field(name="Canal de logs",   value=log_text,                                      inline=True)
+    embed.add_field(name="Cargos imunes",   value=str(len(exempt_roles)),                        inline=True)
+    embed.add_field(name="Canais imunes",   value=str(len(exempt_chans)),                        inline=True)
+    embed.add_field(name="Membros imunes",  value=str(len(exempt_members)),                      inline=True)
+    embed.add_field(name="\u200b",          value="\u200b",                                      inline=True)
+    embed.add_field(name="\u200b",          value="\u200b",                                      inline=True)
+
+    embed.add_field(
+        name="Observacao",
+        value=(
+            "Anti-Link bloqueia todo o tipo de link externo. "
+            "Anti-Invite bloqueia convites de outros servidores Discord. "
+            "Apenas os imunes configurados manualmente sao ignorados pelo filtro."
+        ),
+        inline=False,
     )
-
-    obs_value = (
-        "Ant link bloqueia todo tipo de link, ignora apenas administradores. "
-        "Ant convite bloqueia apenas convites de servidores, tambem ignora administradores. "
-        "Os cargos protegidos e canais permitidos nao serao afetados pelo sistema de protecao."
-    )
-
-    # Cor do embed: verde se pelo menos um filtro activo, vermelho se ambos inactivos
-    active = block_links or block_invites
-    embed = discord.Embed(title=TITLE, color=0x2ECC71 if active else 0xE74C3C)
-
-    if owner_id:
-        embed.add_field(
-            name="Administrador",
-            value=f"<@{owner_id}> ({owner_id})",
-            inline=False,
-        )
-
-    embed.add_field(name="Informacoes",  value=info_value,  inline=False)
-    embed.add_field(name="Observacoes",  value=obs_value,   inline=False)
 
     if bot.user and bot.user.display_avatar:
         embed.set_thumbnail(url=bot.user.display_avatar.url)
@@ -220,30 +189,24 @@ async def build_panel(
 
 
 # ---------------------------------------------------------------------------
-# Helpers internos
+# Helper de permissao
 # ---------------------------------------------------------------------------
-
-async def _refresh(interaction: discord.Interaction, view: "ConfigView") -> None:
-    new_view = ConfigView(view.bot, view.owner_id, view.module_slug, guild_id=interaction.guild_id)
-    embed    = await build_panel(
-        interaction.guild,
-        view.bot,
-        _fetch_config(view.bot, interaction.guild_id),
-        owner_id=view.owner_id,
-    )
-    await interaction.message.edit(embed=embed, view=new_view)
-
 
 def _perm_check(interaction: discord.Interaction, view: "ConfigView") -> bool:
     return interaction.user.id == view.owner_id
 
 
+async def _refresh(interaction: discord.Interaction, view: "ConfigView") -> None:
+    new_view = ConfigView(view.bot, view.owner_id, view.module_slug, guild_id=interaction.guild_id)
+    embed    = await build_panel(interaction.guild, view.bot, _fetch_config(view.bot, interaction.guild_id))
+    await interaction.message.edit(embed=embed, view=new_view)
+
+
 # ---------------------------------------------------------------------------
 # View principal
 #
-#  row 0 | [Voltar]  [🔴/🟢 Ant-Link]  [🔴/🟢 Ant-Invite]  [Cargos Protegidos]
-#  row 1 | [Canais Permitidos]  [Listar Configuracoes]  [Banir]  [Expulsar]  [Apagar]
-#  row 2 | [Canal de Logs]
+# Row 0: [ Anti-Invite ] [ Anti-Link ] [ Setar Imunes ] [ Canal de Logs ]
+# Row 1: [ Listar Configuracoes ] [ Accao ] [ Inicio ] [ Voltar ]
 # ---------------------------------------------------------------------------
 
 class ConfigView(SectionConfigView):
@@ -261,73 +224,48 @@ class ConfigView(SectionConfigView):
         )
         self.guild_id = guild_id
 
-        # Remover todos os botoes do pai.
-        # Guardar o BackToModuleButton (Voltar) para re-adicionar no row 0.
-        voltar_btn: discord.ui.Item | None = None
+        # Guardar Voltar e Inicio antes de remover tudo
+        back_btn: discord.ui.Button | None = None
+        home_btn: discord.ui.Button | None = None
         for child in list(self.children):
-            self.remove_item(child)
             if isinstance(child, BackToModuleButton):
-                child.row = 0
-                voltar_btn = child
+                back_btn = child
+            elif isinstance(child, HomeButton):
+                home_btn = child
+            self.remove_item(child)
 
         cfg           = _cfg(bot, guild_id) if guild_id is not None else dict(DEFAULTS)
         block_links   = cfg.get("block_links", False)
         block_invites = cfg.get("block_invites", False)
         punishment    = cfg.get("punishment", "delete")
 
-        # row 0
-        if voltar_btn is not None:
-            self.add_item(voltar_btn)
-        self.add_item(AntiLinkToggleButton(block_links))
-        self.add_item(AntiInviteToggleButton(block_invites))
-        self.add_item(ExemptRolesButton())
+        # Row 0
+        self.add_item(AntiInviteToggleButton(block_invites))   # row=0
+        self.add_item(AntiLinkToggleButton(block_links))       # row=0
+        self.add_item(SetarImunesButton())                     # row=0
+        self.add_item(CanalLogsButton())                       # row=0
 
-        # row 1
-        self.add_item(ExemptChannelsButton())
-        self.add_item(ListConfigButton())
-        self.add_item(_PunishmentButton("Banir",    "ban",    punishment))
-        self.add_item(_PunishmentButton("Expulsar", "kick",   punishment))
-        self.add_item(_PunishmentButton("Apagar",   "delete", punishment))
+        # Row 1
+        self.add_item(ListarConfigButton())                    # row=1
+        self.add_item(AccaoButton(punishment))                 # row=1
 
-        # row 2
-        self.add_item(LogsButton())
-
-
-# ---------------------------------------------------------------------------
-# row 0 — Ant-Link toggle
-# ---------------------------------------------------------------------------
-
-class AntiLinkToggleButton(discord.ui.Button):
-    def __init__(self, active: bool) -> None:
-        indicator = "🟢" if active else "🔴"
-        super().__init__(
-            label=f"{indicator} Ant-Link",
-            style=discord.ButtonStyle.success if active else discord.ButtonStyle.secondary,
-            row=0,
-        )
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigView = self.view  # type: ignore[assignment]
-        if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
-            return
-        await interaction.response.defer()
-        cfg = _cfg(view.bot, interaction.guild_id)
-        cfg["block_links"] = not cfg.get("block_links", False)
-        _save(view.bot)
-        await _refresh(interaction, view)
+        if home_btn is not None:
+            home_btn.row = 1
+            self.add_item(home_btn)
+        if back_btn is not None:
+            back_btn.row = 1
+            self.add_item(back_btn)
 
 
 # ---------------------------------------------------------------------------
-# row 0 — Ant-Invite toggle
+# Row 0 — Anti-Invite toggle
 # ---------------------------------------------------------------------------
 
 class AntiInviteToggleButton(discord.ui.Button):
     def __init__(self, active: bool) -> None:
-        indicator = "🟢" if active else "🔴"
         super().__init__(
-            label=f"{indicator} Ant-Invite",
-            style=discord.ButtonStyle.success if active else discord.ButtonStyle.secondary,
+            label="Anti-Invite: Ativado" if active else "Anti-Invite: Desativado",
+            style=discord.ButtonStyle.success if active else discord.ButtonStyle.danger,
             row=0,
         )
 
@@ -344,50 +282,226 @@ class AntiInviteToggleButton(discord.ui.Button):
 
 
 # ---------------------------------------------------------------------------
-# row 0 — Cargos Protegidos
+# Row 0 — Anti-Link toggle
 # ---------------------------------------------------------------------------
 
-class ExemptRolesButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Cargos Protegidos", style=discord.ButtonStyle.secondary, row=0)
+class AntiLinkToggleButton(discord.ui.Button):
+    def __init__(self, active: bool) -> None:
+        super().__init__(
+            label="Anti-Link: Ativado" if active else "Anti-Link: Desativado",
+            style=discord.ButtonStyle.success if active else discord.ButtonStyle.danger,
+            row=0,
+        )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
             await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
-        await interaction.response.send_message(
-            "Gerir cargos protegidos (isentos do filtro):",
-            view=_ExemptTwoButtonView("cargo", view.bot, view.owner_id, view.module_slug, interaction.guild_id),
-            ephemeral=True,
-        )
+        await interaction.response.defer()
+        cfg = _cfg(view.bot, interaction.guild_id)
+        cfg["block_links"] = not cfg.get("block_links", False)
+        _save(view.bot)
+        await _refresh(interaction, view)
 
 
 # ---------------------------------------------------------------------------
-# row 1 — Canais Permitidos
+# Row 0 — Setar Imunes
 # ---------------------------------------------------------------------------
 
-class ExemptChannelsButton(discord.ui.Button):
+class SetarImunesButton(discord.ui.Button):
     def __init__(self) -> None:
-        super().__init__(label="Canais Permitidos", style=discord.ButtonStyle.secondary, row=1)
+        super().__init__(label="Setar Imunes", style=discord.ButtonStyle.secondary, row=0)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
             await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
-        await interaction.response.send_message(
-            "Gerir canais permitidos (isentos do filtro):",
-            view=_ExemptTwoButtonView("canal", view.bot, view.owner_id, view.module_slug, interaction.guild_id),
+
+        embed = discord.Embed(
+            title="Setar Imunes",
+            description=(
+                "Mencione ou envie o ID do cargo, canal ou membro que nao deve ser "
+                "afectado pelo filtro de links.\n\n"
+                "Para remover uma isencao, escreva `remover` seguido da mencao ou ID.\n\n"
+                "**Exemplos:**\n"
+                "`@Moderador` — adiciona o cargo\n"
+                "`remover @Moderador` — remove o cargo\n"
+                "`#geral` — adiciona o canal\n"
+                "`remover 123456789012345678` — remove pelo ID\n\n"
+                "Aguardo a sua mensagem..."
+            ),
+            color=0xFFFFFF,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        def check(m: discord.Message) -> bool:
+            return m.author.id == interaction.user.id and m.channel.id == interaction.channel_id
+
+        try:
+            msg = await interaction.client.wait_for("message", timeout=60.0, check=check)
+        except asyncio.TimeoutError:
+            await interaction.followup.send(
+                embed=discord.Embed(title="Tempo esgotado", description="Nao recebemos nenhuma resposta. Tente novamente.", color=0xFFFFFF),
+                ephemeral=True,
+            )
+            return
+
+        content = msg.content.strip()
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+
+        removing = False
+        if content.lower().startswith("remover "):
+            removing = True
+            content = content[8:].strip()
+
+        parsed_id = _parse_id(content)
+        if parsed_id is None:
+            await interaction.followup.send(
+                embed=discord.Embed(title="Erro", description="ID invalido. Use uma mencao ou um ID numerico.", color=0xFFFFFF),
+                ephemeral=True,
+            )
+            return
+
+        guild  = interaction.guild
+        role   = guild.get_role(parsed_id)
+        ch     = guild.get_channel(parsed_id)
+        member = guild.get_member(parsed_id)
+
+        if role:
+            key, tipo_nome = "exempt_roles", f"cargo **{role.name}**"
+        elif ch:
+            key, tipo_nome = "exempt_channels", f"canal {ch.mention}"
+        elif member:
+            key, tipo_nome = "exempt_members", f"membro **{member.display_name}**"
+        else:
+            await interaction.followup.send(
+                embed=discord.Embed(
+                    title="Nao encontrado",
+                    description=f"Nao foi encontrado nenhum cargo, canal ou membro com o ID `{parsed_id}`.",
+                    color=0xFFFFFF,
+                ),
+                ephemeral=True,
+            )
+            return
+
+        cfg = _cfg(view.bot, interaction.guild_id)
+        lista: list[int] = list(cfg.get(key, []))
+
+        if removing:
+            if parsed_id in lista:
+                lista.remove(parsed_id)
+                msg_text = f"O {tipo_nome} foi removido das isencoes."
+            else:
+                msg_text = f"O {tipo_nome} nao estava na lista de isencoes."
+        else:
+            if parsed_id not in lista:
+                lista.append(parsed_id)
+                msg_text = f"O {tipo_nome} foi adicionado como isento."
+            else:
+                msg_text = f"O {tipo_nome} ja esta na lista de isencoes."
+
+        cfg[key] = lista
+        _save(view.bot)
+
+        await interaction.followup.send(
+            embed=discord.Embed(title="Imunes actualizados", description=msg_text, color=0xFFFFFF),
             ephemeral=True,
         )
 
+        try:
+            await _refresh(interaction, view)
+        except Exception:
+            pass
+
 
 # ---------------------------------------------------------------------------
-# row 1 — Listar Configuracoes
+# Row 0 — Canal de Logs
 # ---------------------------------------------------------------------------
 
-class ListConfigButton(discord.ui.Button):
+class CanalLogsButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Canal de Logs", style=discord.ButtonStyle.secondary, row=0)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: ConfigView = self.view  # type: ignore[assignment]
+        if not _perm_check(interaction, view):
+            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            return
+
+        embed = discord.Embed(
+            title="Canal de Logs",
+            description=(
+                "Mencione o canal onde serao registados os logs do filtro de links "
+                "ou envie o seu ID.\n\n"
+                "**Exemplo:** `#mod-logs` ou `123456789012345678`\n\n"
+                "Aguardo a sua mensagem..."
+            ),
+            color=0xFFFFFF,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        def check(m: discord.Message) -> bool:
+            return m.author.id == interaction.user.id and m.channel.id == interaction.channel_id
+
+        try:
+            msg = await interaction.client.wait_for("message", timeout=60.0, check=check)
+        except asyncio.TimeoutError:
+            await interaction.followup.send(
+                embed=discord.Embed(title="Tempo esgotado", description="Nao recebemos nenhuma resposta. Tente novamente.", color=0xFFFFFF),
+                ephemeral=True,
+            )
+            return
+
+        parsed_id = _parse_id(msg.content)
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+
+        if parsed_id is None:
+            await interaction.followup.send(
+                embed=discord.Embed(title="Erro", description="Canal invalido. Use uma mencao ou um ID numerico.", color=0xFFFFFF),
+                ephemeral=True,
+            )
+            return
+
+        channel = interaction.guild.get_channel(parsed_id)
+        if channel is None:
+            await interaction.followup.send(
+                embed=discord.Embed(title="Erro", description=f"Canal com ID `{parsed_id}` nao encontrado neste servidor.", color=0xFFFFFF),
+                ephemeral=True,
+            )
+            return
+
+        cfg = _cfg(view.bot, interaction.guild_id)
+        cfg["log_channel_id"] = parsed_id
+        _save(view.bot)
+
+        await interaction.followup.send(
+            embed=discord.Embed(
+                title="Canal de Logs Definido",
+                description=f"O canal de logs foi definido para {channel.mention}.",
+                color=0xFFFFFF,
+            ),
+            ephemeral=True,
+        )
+
+        try:
+            await _refresh(interaction, view)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Row 1 — Listar Configuracoes
+# ---------------------------------------------------------------------------
+
+class ListarConfigButton(discord.ui.Button):
     def __init__(self) -> None:
         super().__init__(label="Listar Configuracoes", style=discord.ButtonStyle.secondary, row=1)
 
@@ -400,208 +514,136 @@ class ListConfigButton(discord.ui.Button):
 
         cfg   = _cfg(view.bot, interaction.guild_id)
         guild = interaction.guild
-        lines: list[str] = []
 
-        roles = cfg.get("exempt_roles", [])
-        if roles:
-            names = [(guild.get_role(r).name if guild.get_role(r) else str(r)) for r in roles]
-            lines.append(f"**Cargos protegidos:** {', '.join(names)}")
-        else:
-            lines.append("**Cargos protegidos:** Nenhum")
+        embed = discord.Embed(title="Configuracoes Actuais — Filtro de Links", color=0xFFFFFF)
 
-        channels = cfg.get("exempt_channels", [])
-        if channels:
-            names = [(guild.get_channel(c).mention if guild.get_channel(c) else str(c)) for c in channels]
-            lines.append(f"**Canais permitidos:** {', '.join(names)}")
-        else:
-            lines.append("**Canais permitidos:** Nenhum")
+        embed.add_field(name="Anti-Link",    value="Ativado" if cfg["block_links"]   else "Desativado", inline=True)
+        embed.add_field(name="Anti-Invite",  value="Ativado" if cfg["block_invites"] else "Desativado", inline=True)
+
+        pun_labels = {
+            "delete":  "Apagar mensagem",
+            "kick":    "Expulsar membro",
+            "ban":     "Banir membro",
+            "timeout": f"Silenciar ({cfg.get('timeout_duration', 600)}s)",
+        }
+        embed.add_field(name="Accao",        value=pun_labels.get(cfg["punishment"], cfg["punishment"]), inline=True)
 
         log_id = cfg.get("log_channel_id")
         if log_id:
             ch = guild.get_channel(log_id)
-            lines.append(f"**Canal de logs:** {ch.mention if ch else str(log_id)}")
+            log_val = ch.mention if ch else str(log_id)
         else:
-            lines.append("**Canal de logs:** Nao configurado")
+            log_val = "Nao configurado"
+        embed.add_field(name="Canal de logs", value=log_val, inline=True)
 
-        lines.append(f"**Duracao do silencio:** {cfg.get('timeout_duration', 600)}s")
+        roles = cfg.get("exempt_roles", [])
+        role_names = [(guild.get_role(r).name if guild.get_role(r) else str(r)) for r in roles]
+        embed.add_field(name="Cargos imunes",  value=", ".join(role_names) if role_names else "Nenhum", inline=False)
 
-        await interaction.followup.send("\n".join(lines), ephemeral=True)
+        channels = cfg.get("exempt_channels", [])
+        chan_names = [(guild.get_channel(c).mention if guild.get_channel(c) else str(c)) for c in channels]
+        embed.add_field(name="Canais imunes",  value=", ".join(chan_names) if chan_names else "Nenhum", inline=False)
+
+        members = cfg.get("exempt_members", [])
+        mem_names = [(guild.get_member(m).display_name if guild.get_member(m) else str(m)) for m in members]
+        embed.add_field(name="Membros imunes", value=", ".join(mem_names) if mem_names else "Nenhum", inline=False)
+
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 # ---------------------------------------------------------------------------
-# row 1 — Botoes de punicao (Banir / Expulsar / Apagar)
-# O botao activo fica verde; os restantes ficam cinzentos.
+# Row 1 — Accao (dropdown)
 # ---------------------------------------------------------------------------
 
-class _PunishmentButton(discord.ui.Button):
-    def __init__(self, label: str, value: str, current: str) -> None:
-        self._pun_value = value
-        super().__init__(
-            label=label,
-            style=discord.ButtonStyle.success if current == value else discord.ButtonStyle.secondary,
-            row=1,
-        )
+class AccaoButton(discord.ui.Button):
+    def __init__(self, current_punishment: str) -> None:
+        self._current = current_punishment
+        super().__init__(label="Accao", style=discord.ButtonStyle.primary, row=1)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
             await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
-        await interaction.response.defer()
+
         cfg = _cfg(view.bot, interaction.guild_id)
-        cfg["punishment"] = self._pun_value
-        _save(view.bot)
-        await _refresh(interaction, view)
+        current = cfg.get("punishment", "delete")
+
+        embed = discord.Embed(
+            title="Selecionar Accao",
+            description="Escolha a accao que o bot deve executar ao detectar um link ou convite proibido.",
+            color=0xFFFFFF,
+        )
+        await interaction.response.send_message(
+            embed=embed,
+            view=AccaoSelectView(view.bot, view.owner_id, view.module_slug, interaction.guild_id, current),
+            ephemeral=True,
+        )
 
 
-# ---------------------------------------------------------------------------
-# row 2 — Canal de Logs
-# ---------------------------------------------------------------------------
+class AccaoSelectView(discord.ui.View):
+    def __init__(self, bot: Any, owner_id: int, module_slug: str, guild_id: int, current: str) -> None:
+        super().__init__(timeout=60)
+        self.bot         = bot
+        self.owner_id    = owner_id
+        self.module_slug = module_slug
+        self.guild_id    = guild_id
+        self.add_item(AccaoSelect(current))
 
-class LogsButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Canal de Logs", style=discord.ButtonStyle.secondary, row=2)
+
+class AccaoSelect(discord.ui.Select):
+    def __init__(self, current: str) -> None:
+        options = [
+            discord.SelectOption(label="Apagar mensagem", value="delete",  description="Remove a mensagem sem punir o membro.", default=(current == "delete")),
+            discord.SelectOption(label="Silenciar membro", value="timeout", description="Silencia temporariamente o membro.",     default=(current == "timeout")),
+            discord.SelectOption(label="Expulsar membro",  value="kick",    description="Expulsa o membro do servidor.",          default=(current == "kick")),
+            discord.SelectOption(label="Banir membro",     value="ban",     description="Bane o membro permanentemente.",         default=(current == "ban")),
+        ]
+        super().__init__(
+            placeholder="Selecione a accao...",
+            min_values=1, max_values=1,
+            options=options,
+            row=0,
+        )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigView = self.view  # type: ignore[assignment]
-        if not _perm_check(interaction, view):
+        view: AccaoSelectView = self.view  # type: ignore[assignment]
+        if interaction.user.id != view.owner_id:
             await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
-        await interaction.response.send_modal(
-            LogsModal(view.bot, view.owner_id, view.module_slug, interaction.guild_id)
-        )
-
-
-class LogsModal(discord.ui.Modal, title="Definir Canal de Logs"):
-    canal = discord.ui.TextInput(
-        label="Canal de logs",
-        placeholder="Mencione o canal ou cole o ID  ex: #mod-logs  /  123456789",
-        required=True,
-        max_length=100,
-    )
-
-    def __init__(self, bot: Any, owner_id: int, module_slug: str, guild_id: int) -> None:
-        super().__init__()
-        self.bot         = bot
-        self.owner_id    = owner_id
-        self.module_slug = module_slug
-        self.guild_id    = guild_id
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer()
-        parsed_id = _parse_id(self.canal.value)
-        if parsed_id is None:
-            await interaction.followup.send("Canal invalido.", ephemeral=True)
-            return
-        channel = interaction.guild.get_channel(parsed_id)
-        if channel is None:
-            await interaction.followup.send(f"Canal com ID {parsed_id} nao encontrado.", ephemeral=True)
-            return
-        cfg = _cfg(self.bot, self.guild_id)
-        cfg["log_channel_id"] = parsed_id
-        _save(self.bot)
-        new_view = ConfigView(self.bot, self.owner_id, self.module_slug, guild_id=self.guild_id)
-        embed    = await build_panel(
-            interaction.guild,
-            self.bot,
-            _fetch_config(self.bot, self.guild_id),
-            owner_id=self.owner_id,
-        )
-        await interaction.message.edit(embed=embed, view=new_view)
-
-
-# ---------------------------------------------------------------------------
-# View interna de isencoes (Adicionar / Remover)
-# ---------------------------------------------------------------------------
-
-class _ExemptTwoButtonView(discord.ui.View):
-    def __init__(self, tipo: str, bot: Any, owner_id: int, module_slug: str, guild_id: int) -> None:
-        super().__init__(timeout=90)
-        self.tipo        = tipo
-        self.bot         = bot
-        self.owner_id    = owner_id
-        self.module_slug = module_slug
-        self.guild_id    = guild_id
-
-    @discord.ui.button(label="Adicionar", style=discord.ButtonStyle.success)
-    async def add(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_modal(
-            _ExemptModal(
-                f"Adicionar {self.tipo.capitalize()} Isento",
-                self.tipo, "add",
-                self.bot, self.owner_id, self.module_slug, self.guild_id,
-            )
-        )
-
-    @discord.ui.button(label="Remover", style=discord.ButtonStyle.danger)
-    async def remove(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_modal(
-            _ExemptModal(
-                f"Remover {self.tipo.capitalize()} Isento",
-                self.tipo, "remove",
-                self.bot, self.owner_id, self.module_slug, self.guild_id,
-            )
-        )
-
-
-class _ExemptModal(discord.ui.Modal):
-    entrada = discord.ui.TextInput(
-        label="Mencione ou cole o ID",
-        placeholder="ex: @Moderador  /  #geral  /  123456789012345678",
-        required=True,
-        max_length=200,
-    )
-
-    def __init__(
-        self,
-        modal_title: str,
-        tipo: str,
-        acao: str,
-        bot: Any,
-        owner_id: int,
-        module_slug: str,
-        guild_id: int,
-    ) -> None:
-        super().__init__(title=modal_title)
-        self.tipo        = tipo
-        self.acao        = acao
-        self.bot         = bot
-        self.owner_id    = owner_id
-        self.module_slug = module_slug
-        self.guild_id    = guild_id
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        parsed_id = _parse_id(self.entrada.value)
-        if parsed_id is None:
-            await interaction.followup.send("ID invalido. Use uma mencao ou um ID numerico.", ephemeral=True)
-            return
 
-        cfg     = _cfg(self.bot, self.guild_id)
-        key_map = {"cargo": "exempt_roles", "canal": "exempt_channels"}
-        key     = key_map[self.tipo]
-        lista: list[int] = list(cfg.get(key, []))
+        cfg = _cfg(view.bot, view.guild_id)
+        cfg["punishment"] = self.values[0]
+        _save(view.bot)
 
-        if self.acao == "add":
-            if parsed_id not in lista:
-                lista.append(parsed_id)
-                msg = f"ID {parsed_id} adicionado como {self.tipo} isento."
-            else:
-                msg = f"ID {parsed_id} ja esta isento."
-        else:
-            if parsed_id in lista:
-                lista.remove(parsed_id)
-                msg = f"ID {parsed_id} removido das isencoes."
-            else:
-                msg = f"ID {parsed_id} nao estava na lista."
+        pun_labels = {
+            "delete":  "Apagar mensagem",
+            "timeout": "Silenciar membro",
+            "kick":    "Expulsar membro",
+            "ban":     "Banir membro",
+        }
+        await interaction.followup.send(
+            embed=discord.Embed(
+                title="Accao Actualizada",
+                description=f"A accao foi definida para **{pun_labels.get(self.values[0], self.values[0])}**.",
+                color=0xFFFFFF,
+            ),
+            ephemeral=True,
+        )
 
-        cfg[key] = lista
-        _save(self.bot)
-        await interaction.followup.send(msg, ephemeral=True)
+        try:
+            parent_view = ConfigView(view.bot, view.owner_id, view.module_slug, guild_id=view.guild_id)
+            panel_embed = await build_panel(interaction.guild, view.bot, _fetch_config(view.bot, view.guild_id))
+            await interaction.message.edit(embed=panel_embed, view=parent_view)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
 # Listener de mensagens
+# Sem bypass automatico para admins. Apenas imunes configurados sao ignorados.
+# Todas as accoes disparadas em paralelo para maxima velocidade.
 # ---------------------------------------------------------------------------
 
 class LinkFilterListener(commands.Cog):
@@ -625,12 +667,12 @@ class LinkFilterListener(commands.Cog):
         if not isinstance(member, discord.Member):
             return
 
-        if member.guild_permissions.administrator or member.guild_permissions.manage_guild:
-            return
-
+        # Apenas imunes configurados manualmente sao ignorados
         if {role.id for role in member.roles} & set(cfg.get("exempt_roles", [])):
             return
         if message.channel.id in cfg.get("exempt_channels", []):
+            return
+        if member.id in cfg.get("exempt_members", []):
             return
 
         content    = message.content
@@ -650,73 +692,113 @@ class LinkFilterListener(commands.Cog):
         punishment: str  = cfg.get("punishment", "delete")
         timeout_dur: int = cfg.get("timeout_duration", 600)
 
+        # Apagar imediatamente em paralelo com a punicao
+        asyncio.ensure_future(self._delete_message(message))
+        asyncio.ensure_future(
+            self._apply_punishment(message, member, punishment, timeout_dur, detected)
+        )
+
+        log_channel_id: int | None = cfg.get("log_channel_id")
+        if log_channel_id:
+            asyncio.ensure_future(
+                self._send_log(message, member, detected, infraction, punishment, content, log_channel_id)
+            )
+
+    @staticmethod
+    async def _delete_message(message: discord.Message) -> None:
         try:
             await message.delete()
         except (discord.Forbidden, discord.NotFound):
             pass
 
+    @staticmethod
+    async def _apply_punishment(
+        message: discord.Message,
+        member: discord.Member,
+        punishment: str,
+        timeout_dur: int,
+        detected: str,
+    ) -> None:
         if punishment == "timeout":
             try:
-                await member.timeout(
-                    timedelta(seconds=timeout_dur),
-                    reason=f"Filtro de Links: {detected}",
+                await asyncio.gather(
+                    member.timeout(timedelta(seconds=timeout_dur), reason=f"Filtro de Links: {detected}"),
+                    message.channel.send(
+                        f"{member.mention} foi silenciado por {timeout_dur}s por enviar um {detected}.",
+                        delete_after=8,
+                    ),
                 )
-                await message.channel.send(
-                    f"{member.mention} foi silenciado por {timeout_dur}s por enviar um {detected}.",
-                    delete_after=8,
-                )
-            except discord.Forbidden:
+            except (discord.Forbidden, discord.HTTPException):
                 pass
 
         elif punishment == "kick":
             try:
-                await member.kick(reason=f"Filtro de Links: {detected}")
-                await message.channel.send(
-                    f"{member.mention} foi expulso do servidor por enviar um {detected}.",
-                    delete_after=8,
+                await asyncio.gather(
+                    member.kick(reason=f"Filtro de Links: {detected}"),
+                    message.channel.send(
+                        f"{member.mention} foi expulso do servidor por enviar um {detected}.",
+                        delete_after=8,
+                    ),
                 )
-            except discord.Forbidden:
+            except (discord.Forbidden, discord.HTTPException):
                 pass
 
         elif punishment == "ban":
             try:
-                await message.guild.ban(
-                    member,
-                    reason=f"Filtro de Links: {detected}",
-                    delete_message_seconds=86400,
+                await asyncio.gather(
+                    message.guild.ban(member, reason=f"Filtro de Links: {detected}", delete_message_seconds=0),
+                    message.channel.send(
+                        f"{member.mention} foi banido do servidor por enviar um {detected}.",
+                        delete_after=8,
+                    ),
                 )
-                await message.channel.send(
-                    f"{member.mention} foi banido do servidor por enviar um {detected}.",
-                    delete_after=8,
-                )
-            except discord.Forbidden:
+            except (discord.Forbidden, discord.HTTPException):
                 pass
 
-        log_channel_id: int | None = cfg.get("log_channel_id")
-        if log_channel_id:
-            log_ch = message.guild.get_channel(log_channel_id)
-            if log_ch and isinstance(log_ch, discord.TextChannel):
-                log_embed = discord.Embed(
-                    title="Filtro de Links — Infracao Detetada",
-                    color=0xE74C3C,
-                    timestamp=message.created_at,
-                )
-                log_embed.add_field(name="Membro",         value=f"{member} ({member.id})", inline=True)
-                log_embed.add_field(name="Canal",          value=message.channel.mention,   inline=True)
-                log_embed.add_field(name="Tipo detetado",  value=detected,                  inline=True)
-                log_embed.add_field(name="Regra ativada",  value=infraction,                inline=True)
-                log_embed.add_field(name="Acao executada", value=punishment,                inline=True)
-                log_embed.add_field(name="Mensagem",       value=content[:500] or "(vazia)", inline=False)
-                if self.bot.user and self.bot.user.display_avatar:
-                    log_embed.set_thumbnail(url=self.bot.user.display_avatar.url)
-                log_embed.set_footer(
-                    text=message.guild.name,
-                    icon_url=message.guild.icon.url if message.guild.icon else None,
-                )
-                try:
-                    await log_ch.send(embed=log_embed)
-                except discord.Forbidden:
-                    pass
+    @staticmethod
+    async def _send_log(
+        message: discord.Message,
+        member: discord.Member,
+        detected: str,
+        infraction: str,
+        punishment: str,
+        content: str,
+        log_channel_id: int,
+    ) -> None:
+        log_ch = message.guild.get_channel(log_channel_id)
+        if not log_ch or not isinstance(log_ch, discord.TextChannel):
+            return
+
+        pun_labels = {
+            "delete":  "Apagar mensagem",
+            "timeout": "Silenciar membro",
+            "kick":    "Expulsar membro",
+            "ban":     "Banir membro",
+        }
+
+        log_embed = discord.Embed(
+            title="Filtro de Links — Infraccao Detectada",
+            color=0xFFFFFF,
+            timestamp=message.created_at,
+        )
+        log_embed.add_field(name="Membro",         value=f"{member} ({member.id})",               inline=True)
+        log_embed.add_field(name="Canal",          value=message.channel.mention,                  inline=True)
+        log_embed.add_field(name="Tipo detectado", value=detected,                                 inline=True)
+        log_embed.add_field(name="Regra ativada",  value=infraction,                               inline=True)
+        log_embed.add_field(name="Accao executada",value=pun_labels.get(punishment, punishment),   inline=True)
+        log_embed.add_field(name="Mensagem",       value=content[:500] or "(vazia)",               inline=False)
+
+        if message.guild.me and message.guild.me.display_avatar:
+            log_embed.set_thumbnail(url=message.guild.me.display_avatar.url)
+        log_embed.set_footer(
+            text=message.guild.name,
+            icon_url=message.guild.icon.url if message.guild.icon else None,
+        )
+
+        try:
+            await log_ch.send(embed=log_embed)
+        except discord.Forbidden:
+            pass
 
 
 # ---------------------------------------------------------------------------

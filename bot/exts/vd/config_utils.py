@@ -2,17 +2,11 @@ from __future__ import annotations
 
 from bot.utils.panels import SectionConfigView, build_section_panel
 
-MENU_INFO = {"name": "Supervision", "emoji": "👁️", "description": "Logs de mensagens, voz e perfis"}
-SECTION = "supervision"
-TITLE = "Supervision"
-DESCRIPTION = "Configure logs de mensagens, joins/leaves, voz, moderação e perfis."
-DEFAULTS = {
-    "enabled": True,
-    "message_logs": True,
-    "voice_logs": True,
-    "profile_logs": True,
-    "logs_channel_id": None,
-}
+MENU_INFO = {"name": "clonagem de servidor ",  "description": "clone servidor "}
+SECTION = "utils"
+TITLE = "Utils"
+DESCRIPTION = "Configure lembretes, upload pastebin e bump de threads."
+DEFAULTS = {"enabled": True, "reminders": True, "pastebin": True, "thread_bumper": True}
 
 
 async def build_panel(guild, bot, config):

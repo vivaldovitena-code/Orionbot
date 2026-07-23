@@ -1,0 +1,1217 @@
+{
+  "1392676977932238858": {
+    "Pontuacao staff": {
+      "allowed_role_ids": [],
+      "areas": {},
+      "enabled": false,
+      "log_channel_id": null,
+      "migration_enabled": false,
+      "movcall_enabled": false,
+      "movchat_enabled": false,
+      "next_area_id": 1,
+      "rank_embed_cfg": {},
+      "recruitment_enabled": false,
+      "registration_enabled": false,
+      "standard_areas": {
+        "migration": {
+          "cycle_size": 3,
+          "embed_interno": {},
+          "enabled": false,
+          "monitored_role_ids": [],
+          "points_per_cycle": 5
+        },
+        "movcall": {
+          "embed_interno": {},
+          "enabled": false,
+          "minutes_per_cycle": 5,
+          "monitored_role_ids": [],
+          "points_per_cycle": 30
+        },
+        "movchat": {
+          "embed_interno": {},
+          "enabled": false,
+          "messages_per_cycle": 10,
+          "monitored_channel_ids": [],
+          "monitored_role_ids": [],
+          "points_per_cycle": 5
+        },
+        "recruitment": {
+          "cycle_size": 3,
+          "embed_interno": {},
+          "enabled": false,
+          "monitored_role_ids": [],
+          "points_per_cycle": 5
+        },
+        "registration": {
+          "cycle_size": 3,
+          "embed_interno": {},
+          "enabled": false,
+          "monitored_role_ids": [],
+          "points_per_cycle": 5
+        }
+      }
+    },
+    "Seja maker": {
+      "approved_role_ids": [],
+      "category_id": null,
+      "embed_cfg": {},
+      "enabled": false,
+      "log_channel_id": null,
+      "maker_channel_id": null,
+      "staff_role_ids": []
+    },
+    "appearance": {},
+    "blacklist": {
+      "acao": "kick",
+      "ativado": false,
+      "cargos_permitidos": [],
+      "log_channel_id": null,
+      "usuarios": {}
+    },
+    "central_gifs": {
+      "banner_url": null,
+      "canal_embed_id": 1527042883931209880,
+      "cargo_sem_limite_id": null,
+      "embed": {
+        "blocks": [],
+        "color": 9133302
+      },
+      "usos": {
+        "1330905639429476373:2026-07-18": 2,
+        "1378290345749647422:2026-07-18": 2
+      }
+    },
+    "config_antban": {
+      "cargos_antban": [],
+      "cargos_permitidos": [],
+      "enabled": false,
+      "log_channel": null
+    },
+    "config_calendario": {
+      "aniversarios": {},
+      "canal_calendario": null,
+      "canal_parabens": null,
+      "cargo_aniversario": null,
+      "embed_calendario_id": null,
+      "enabled": false,
+      "mensagem_parabens": null,
+      "parabens_hoje": [],
+      "ultimo_dia": null
+    },
+    "config_familias": {
+      "absence_days": 0,
+      "families": {},
+      "logs_channel_id": null,
+      "next_family_id": 1,
+      "rank_banner_url": null,
+      "rank_channel_id": null,
+      "rank_color": 10181046,
+      "rank_message_id": null
+    },
+    "config_filtering_backup": {
+      "backup_data": {},
+      "enabled": false,
+      "exempt_roles": [],
+      "last_backup_time": null,
+      "log_channel_id": null,
+      "reset_window": 3600
+    },
+    "config_filtering_bans": {
+      "enabled": false,
+      "log_channel_id": null,
+      "reset_window": 0,
+      "roles_config": {}
+    },
+    "config_filtering_links": {
+      "block_invites": false,
+      "block_links": false,
+      "exempt_channels": [],
+      "exempt_members": [],
+      "exempt_roles": [],
+      "log_channel_id": null,
+      "punishment": "delete",
+      "timeout_duration": 600
+    },
+    "config_filtering_offensive": {
+      "enabled": false,
+      "log_channel_id": null,
+      "min_days": 3
+    },
+    "config_filtering_spam": {
+      "active_submodule": "flood",
+      "call": {
+        "enabled": true,
+        "interval": 10,
+        "max_disconnects": 3
+      },
+      "enabled": false,
+      "exempt_channels": [],
+      "exempt_members": [],
+      "exempt_roles": [],
+      "flood": {
+        "enabled": true,
+        "interval": 5,
+        "max_messages": 5
+      },
+      "log_channel_id": null,
+      "mencao": {
+        "enabled": true,
+        "max_mentions": 5
+      },
+      "punishment": "timeout",
+      "texto_longo": {
+        "enabled": true,
+        "max_chars": 1000
+      },
+      "timeout_duration": 300,
+      "webhook_flood": {
+        "enabled": true,
+        "interval": 5,
+        "max_messages": 10
+      }
+    },
+    "config_filtering_words": {
+      "blocked_words": [],
+      "enabled": false,
+      "exempt_channels": [],
+      "exempt_members": [],
+      "exempt_roles": [],
+      "log_channel_id": null,
+      "punishment": "delete",
+      "sensitivity": "medium",
+      "timeout_duration": 300
+    },
+    "config_help_auto_respostas": {
+      "channels": [],
+      "enabled": false,
+      "messages": {}
+    },
+    "config_help_autocargo": {
+      "booster_role_id": null,
+      "bot_role_id": null,
+      "enabled": false,
+      "member_role_id": null
+    },
+    "config_help_automsg": {
+      "enabled": false,
+      "messages": []
+    },
+    "config_help_automute": {
+      "enabled": false,
+      "immune_roles": [],
+      "log_channel_id": null,
+      "mod_role_id": null,
+      "mute_role_id": null
+    },
+    "config_help_autoreactions": {
+      "enabled": false,
+      "reactions": []
+    },
+    "config_help_biochecker": {
+      "enabled": false,
+      "log_channel_id": null,
+      "monitored_roles": [],
+      "reward_role_id": null,
+      "target_text": "",
+      "user_token": ""
+    },
+    "config_help_callcounter": {
+      "channel_id": null,
+      "enabled": false
+    },
+    "config_help_clsystem": {
+      "enabled": false,
+      "instagrams": [],
+      "log_channel_id": null,
+      "max_slots": 5
+    },
+    "config_help_esconder_call": {
+      "enabled": false,
+      "log_channel": null,
+      "voice_channels": []
+    },
+    "config_help_form": {
+      "enabled": false,
+      "forms": {},
+      "log_channel_id": null
+    },
+    "config_help_logs": {
+      "enabled": false,
+      "log_avatar_channel_id": null,
+      "log_msg_delete_channel_id": null,
+      "log_msg_edit_channel_id": null,
+      "log_nickname_channel_id": null,
+      "log_voice_channel_id": null
+    },
+    "config_help_membercounter": {
+      "emojis": {
+        "0": "0",
+        "1": "1",
+        "2": "2",
+        "3": "3",
+        "4": "4",
+        "5": "5",
+        "6": "6",
+        "7": "7",
+        "8": "8",
+        "9": "9"
+      },
+      "enabled": false,
+      "last_topic_count": null,
+      "last_topic_update": 0.0,
+      "topic_channel_id": null,
+      "topic_message": null
+    },
+    "config_help_reacoes_usuario": {
+      "channels": [],
+      "enabled": false,
+      "users": {}
+    },
+    "config_help_referral": {
+      "anti_fraud_enabled": true,
+      "blocked_users": [],
+      "enabled": false,
+      "fraud_log": [],
+      "invite_data": {},
+      "log_channel_id": null,
+      "ranking_channel_id": null,
+      "rewards": [],
+      "rewards_enabled": true
+    },
+    "config_help_welcomemsg": {
+      "channels": {},
+      "delete_delay": 0,
+      "dm_embed": {
+        "blocks": [],
+        "color": 3066993
+      },
+      "dm_message_enabled": false,
+      "entry_embed_color": 3066993,
+      "entry_message_enabled": false,
+      "mode": "Normal"
+    },
+    "config_influencer_system": {
+      "enabled": false,
+      "influencers": [],
+      "log_channel_id": null,
+      "max_slots": 5
+    },
+    "config_mention": {
+      "action": "delete",
+      "alert_channel_id": null,
+      "alert_message": "",
+      "auto_timeout_seconds": 300,
+      "channel_limit_count": 10,
+      "channel_limit_seconds": 60,
+      "enabled": false,
+      "exempt_roles": [],
+      "exempt_users": [],
+      "ignored_channels": [],
+      "log_channel_id": null,
+      "roles_monitored": [],
+      "user_limit_count": 3,
+      "user_limit_seconds": 60
+    },
+    "config_movcall": {
+      "category_ids": [],
+      "count_muted": false,
+      "double_time": {
+        "days": [],
+        "enabled": false,
+        "end": null,
+        "start": null
+      },
+      "enabled": false,
+      "last_reset": null,
+      "role_ids": [],
+      "users": {}
+    },
+    "config_movcall_rewards": {
+      "banner_url": null,
+      "embed_color": 10181046,
+      "enabled": false,
+      "last_reset": null,
+      "log_channel_id": null,
+      "rank_channel_id": null,
+      "rank_message_id": null,
+      "reset_days": 7,
+      "role_hours": {},
+      "top1_role_id": null
+    },
+    "config_ranking": {
+      "count_channels": [],
+      "enabled": false,
+      "level_roles": {},
+      "log_channel_id": null,
+      "messages_per_level": 100,
+      "users": {}
+    },
+    "filtering": {},
+    "mod_log": {},
+    "nick_color": {
+      "cores": {},
+      "enabled": true
+    },
+    "points_data": {
+      "users": {
+        "1009999719726067723": {
+          "call_seconds": 0,
+          "message_count": 7
+        },
+        "1010010466090749952": {
+          "call_seconds": 0,
+          "message_count": 2
+        },
+        "1081978478108344350": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1118193499192426538": {
+          "call_seconds": 0,
+          "message_count": 56
+        },
+        "1123697832432508978": {
+          "call_seconds": 0,
+          "message_count": 2
+        },
+        "1124105008951066764": {
+          "call_seconds": 6434,
+          "message_count": 179
+        },
+        "1131612030487494738": {
+          "call_seconds": 0,
+          "message_count": 16
+        },
+        "1145891529563570227": {
+          "call_seconds": 0,
+          "message_count": 29
+        },
+        "1162620558731649064": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1186034583809044490": {
+          "call_seconds": 0,
+          "message_count": 17
+        },
+        "1212934061123833877": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1216127549759947034": {
+          "call_seconds": 167,
+          "message_count": 314
+        },
+        "1230934879403774104": {
+          "call_seconds": 0,
+          "message_count": 156
+        },
+        "1236345801093939321": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1243928752069542029": {
+          "call_seconds": 0,
+          "message_count": 3
+        },
+        "1247663444258455602": {
+          "call_seconds": 0,
+          "message_count": 5
+        },
+        "1254579053902692383": {
+          "call_seconds": 0,
+          "message_count": 21
+        },
+        "1262511363637645414": {
+          "call_seconds": 0,
+          "message_count": 4
+        },
+        "1270548575956369480": {
+          "call_seconds": 0,
+          "message_count": 31
+        },
+        "1309341054969053244": {
+          "call_seconds": 0,
+          "message_count": 49
+        },
+        "1319015219359649813": {
+          "call_seconds": 13340,
+          "message_count": 66
+        },
+        "1323831881036333116": {
+          "call_seconds": 1805,
+          "message_count": 137
+        },
+        "1324574688642334721": {
+          "call_seconds": 0,
+          "message_count": 6
+        },
+        "1330905639429476373": {
+          "call_seconds": 7573,
+          "message_count": 150
+        },
+        "1337631193281073275": {
+          "call_seconds": 0,
+          "message_count": 18
+        },
+        "1339421341190852711": {
+          "call_seconds": 0,
+          "message_count": 15
+        },
+        "1343987368125792267": {
+          "call_seconds": 7606,
+          "message_count": 150
+        },
+        "1345871636850671646": {
+          "call_seconds": 4074,
+          "message_count": 262
+        },
+        "1347898033244999760": {
+          "call_seconds": 0,
+          "message_count": 299
+        },
+        "1355367555061125132": {
+          "call_seconds": 0,
+          "message_count": 11
+        },
+        "1378290345749647422": {
+          "call_seconds": 0,
+          "message_count": 80
+        },
+        "1381266712309010474": {
+          "call_seconds": 0,
+          "message_count": 14
+        },
+        "1383520342584201276": {
+          "call_seconds": 0,
+          "message_count": 11
+        },
+        "1386863072735395900": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1390350893639274527": {
+          "call_seconds": 0,
+          "message_count": 27
+        },
+        "1397238627267772528": {
+          "call_seconds": 0,
+          "message_count": 2
+        },
+        "1409264703917658123": {
+          "call_seconds": 0,
+          "message_count": 28
+        },
+        "1424146573238993037": {
+          "call_seconds": 0,
+          "message_count": 852
+        },
+        "1425224675600109598": {
+          "call_seconds": 14,
+          "message_count": 0
+        },
+        "1429859112715554992": {
+          "call_seconds": 0,
+          "message_count": 296
+        },
+        "1432653272195272767": {
+          "call_seconds": 8427,
+          "message_count": 463
+        },
+        "1433550995547492554": {
+          "call_seconds": 0,
+          "message_count": 63
+        },
+        "1433564219546013809": {
+          "call_seconds": 8585,
+          "message_count": 126
+        },
+        "1439858000671281195": {
+          "call_seconds": 0,
+          "message_count": 4
+        },
+        "1441862217032142879": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1445218199007400000": {
+          "call_seconds": 0,
+          "message_count": 4
+        },
+        "1446103786425811067": {
+          "call_seconds": 44,
+          "message_count": 0
+        },
+        "1447261007981445254": {
+          "call_seconds": 0,
+          "message_count": 21
+        },
+        "1449845714375934097": {
+          "call_seconds": 0,
+          "message_count": 655
+        },
+        "1450975042124124251": {
+          "call_seconds": 0,
+          "message_count": 25
+        },
+        "1454951648148324577": {
+          "call_seconds": 0,
+          "message_count": 33
+        },
+        "1460006254960316523": {
+          "call_seconds": 0,
+          "message_count": 2
+        },
+        "1460145948213641276": {
+          "call_seconds": 0,
+          "message_count": 14
+        },
+        "1464342638336671764": {
+          "call_seconds": 517,
+          "message_count": 242
+        },
+        "1467149144543203381": {
+          "call_seconds": 0,
+          "message_count": 20
+        },
+        "1468364406709682354": {
+          "call_seconds": 0,
+          "message_count": 379
+        },
+        "1468932807207419905": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1474443459116011571": {
+          "call_seconds": 0,
+          "message_count": 3
+        },
+        "1475236061989966079": {
+          "call_seconds": 0,
+          "message_count": 2
+        },
+        "1476283437076709416": {
+          "call_seconds": 0,
+          "message_count": 2
+        },
+        "1481009779433279630": {
+          "call_seconds": 0,
+          "message_count": 7
+        },
+        "1483242660457218078": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1483748479011393538": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1489438195254038629": {
+          "call_seconds": 0,
+          "message_count": 4
+        },
+        "1491199730217123920": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1492343313942970530": {
+          "call_seconds": 0,
+          "message_count": 8
+        },
+        "1492553311474286704": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1495625374803955874": {
+          "call_seconds": 0,
+          "message_count": 366
+        },
+        "1495843650515763442": {
+          "call_seconds": 232,
+          "message_count": 0
+        },
+        "1497354512719937607": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1497704872714305620": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1501973128358920233": {
+          "call_seconds": 97,
+          "message_count": 311
+        },
+        "1502746757900140604": {
+          "call_seconds": 0,
+          "message_count": 3
+        },
+        "1503752961707475156": {
+          "call_seconds": 0,
+          "message_count": 4
+        },
+        "1507537298991087796": {
+          "call_seconds": 0,
+          "message_count": 71
+        },
+        "1510494120374698014": {
+          "call_seconds": 0,
+          "message_count": 12
+        },
+        "1512452326944931866": {
+          "call_seconds": 0,
+          "message_count": 865
+        },
+        "1513218535881572433": {
+          "call_seconds": 0,
+          "message_count": 5
+        },
+        "1514817067528749129": {
+          "call_seconds": 0,
+          "message_count": 11
+        },
+        "1518236693906456696": {
+          "call_seconds": 0,
+          "message_count": 107
+        },
+        "1518892332261441626": {
+          "call_seconds": 0,
+          "message_count": 3
+        },
+        "1521234381111296132": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1522265054354079866": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1523013534059991054": {
+          "call_seconds": 0,
+          "message_count": 5
+        },
+        "1524593798707937335": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "1524969267622318090": {
+          "call_seconds": 5068,
+          "message_count": 76
+        },
+        "1525235250786074664": {
+          "call_seconds": 0,
+          "message_count": 64
+        },
+        "1525316713132986428": {
+          "call_seconds": 197,
+          "message_count": 3
+        },
+        "1526027275001270403": {
+          "call_seconds": 0,
+          "message_count": 38
+        },
+        "1526728714304360690": {
+          "call_seconds": 0,
+          "message_count": 3
+        },
+        "1527097041619259540": {
+          "call_seconds": 249,
+          "message_count": 4
+        },
+        "1527407901474422814": {
+          "call_seconds": 0,
+          "message_count": 4
+        },
+        "1527423066462748883": {
+          "call_seconds": 0,
+          "message_count": 22
+        },
+        "1527868275575226389": {
+          "call_seconds": 0,
+          "message_count": 5
+        },
+        "1528117893211095152": {
+          "call_seconds": 0,
+          "message_count": 4
+        },
+        "180448268524847104": {
+          "call_seconds": 0,
+          "message_count": 81
+        },
+        "368870113358774283": {
+          "call_seconds": 0,
+          "message_count": 69
+        },
+        "404377204655390733": {
+          "call_seconds": 0,
+          "message_count": 1
+        },
+        "692157868463358005": {
+          "call_seconds": 0,
+          "message_count": 2
+        },
+        "746975302953074771": {
+          "call_seconds": 0,
+          "message_count": 29
+        },
+        "778994054615793735": {
+          "call_seconds": 16583,
+          "message_count": 556
+        },
+        "812379443799654410": {
+          "call_seconds": 0,
+          "message_count": 6
+        },
+        "848253045670281246": {
+          "call_seconds": 0,
+          "message_count": 5
+        },
+        "856616887885496330": {
+          "call_seconds": 3151,
+          "message_count": 122
+        },
+        "904688778201939978": {
+          "call_seconds": 0,
+          "message_count": 6
+        },
+        "914894483609497610": {
+          "call_seconds": 0,
+          "message_count": 2
+        },
+        "926478427429691434": {
+          "call_seconds": 1607,
+          "message_count": 922
+        },
+        "976077715675422733": {
+          "call_seconds": 3321,
+          "message_count": 62
+        }
+      }
+    },
+    "random": {
+      "banner_channel_id": 1527042883931209880,
+      "banner_urls": [],
+      "enabled": true,
+      "gif_channel_id": 1527042883931209880,
+      "gif_urls": [],
+      "icon_channel_id": 1527042883931209880,
+      "icon_urls": []
+    },
+    "supervision": {},
+    "welcome": {}
+  },
+  "1398445149994094633": {
+    "Pontuacao staff": {
+      "allowed_role_ids": [],
+      "areas": {},
+      "enabled": false,
+      "log_channel_id": null,
+      "migration_enabled": false,
+      "movcall_enabled": false,
+      "movchat_enabled": false,
+      "next_area_id": 1,
+      "rank_embed_cfg": {},
+      "recruitment_enabled": false,
+      "registration_enabled": false,
+      "standard_areas": {
+        "migration": {
+          "cycle_size": 3,
+          "embed_interno": {},
+          "enabled": false,
+          "monitored_role_ids": [],
+          "points_per_cycle": 5
+        },
+        "movcall": {
+          "embed_interno": {},
+          "enabled": false,
+          "minutes_per_cycle": 5,
+          "monitored_role_ids": [],
+          "points_per_cycle": 30
+        },
+        "movchat": {
+          "embed_interno": {},
+          "enabled": false,
+          "messages_per_cycle": 10,
+          "monitored_channel_ids": [],
+          "monitored_role_ids": [],
+          "points_per_cycle": 5
+        },
+        "recruitment": {
+          "cycle_size": 3,
+          "embed_interno": {},
+          "enabled": false,
+          "monitored_role_ids": [],
+          "points_per_cycle": 5
+        },
+        "registration": {
+          "cycle_size": 3,
+          "embed_interno": {},
+          "enabled": false,
+          "monitored_role_ids": [],
+          "points_per_cycle": 5
+        }
+      }
+    },
+    "config_antban": {
+      "cargos_antban": [],
+      "cargos_permitidos": [],
+      "enabled": false,
+      "log_channel": null
+    },
+    "config_calendario": {
+      "aniversarios": {},
+      "canal_calendario": null,
+      "canal_parabens": null,
+      "cargo_aniversario": null,
+      "embed_calendario_id": null,
+      "enabled": false,
+      "mensagem_parabens": null,
+      "parabens_hoje": [],
+      "ultimo_dia": null
+    },
+    "config_familias": {
+      "absence_days": 0,
+      "families": {},
+      "logs_channel_id": null,
+      "next_family_id": 1,
+      "rank_banner_url": null,
+      "rank_channel_id": null,
+      "rank_color": 10181046,
+      "rank_message_id": null
+    },
+    "config_filtering_backup": {
+      "backup_data": {},
+      "enabled": false,
+      "exempt_roles": [],
+      "last_backup_time": null,
+      "log_channel_id": null,
+      "reset_window": 3600
+    },
+    "config_filtering_links": {
+      "block_invites": false,
+      "block_links": false,
+      "exempt_channels": [],
+      "exempt_members": [],
+      "exempt_roles": [],
+      "log_channel_id": null,
+      "punishment": "delete",
+      "timeout_duration": 600
+    },
+    "config_filtering_spam": {
+      "active_submodule": "flood",
+      "call": {
+        "enabled": true,
+        "interval": 10,
+        "max_disconnects": 3
+      },
+      "enabled": false,
+      "exempt_channels": [],
+      "exempt_members": [],
+      "exempt_roles": [],
+      "flood": {
+        "enabled": true,
+        "interval": 5,
+        "max_messages": 5
+      },
+      "log_channel_id": null,
+      "mencao": {
+        "enabled": true,
+        "max_mentions": 5
+      },
+      "punishment": "timeout",
+      "texto_longo": {
+        "enabled": true,
+        "max_chars": 1000
+      },
+      "timeout_duration": 300,
+      "webhook_flood": {
+        "enabled": true,
+        "interval": 5,
+        "max_messages": 10
+      }
+    },
+    "config_filtering_words": {
+      "blocked_words": [],
+      "enabled": false,
+      "exempt_channels": [],
+      "exempt_members": [],
+      "exempt_roles": [],
+      "log_channel_id": null,
+      "punishment": "delete",
+      "sensitivity": "medium",
+      "timeout_duration": 300
+    },
+    "config_help_auto_respostas": {
+      "channels": [],
+      "enabled": false,
+      "messages": {}
+    },
+    "config_help_autocargo": {
+      "booster_role_id": null,
+      "bot_role_id": null,
+      "enabled": false,
+      "member_role_id": null
+    },
+    "config_help_automsg": {
+      "enabled": false,
+      "messages": []
+    },
+    "config_help_automute": {
+      "enabled": false,
+      "immune_roles": [],
+      "log_channel_id": null,
+      "mod_role_id": null,
+      "mute_role_id": null
+    },
+    "config_help_autoreactions": {
+      "enabled": false,
+      "reactions": []
+    },
+    "config_help_biochecker": {
+      "enabled": false,
+      "log_channel_id": null,
+      "monitored_roles": [],
+      "reward_role_id": null,
+      "target_text": "",
+      "user_token": ""
+    },
+    "config_help_clsystem": {
+      "enabled": false,
+      "instagrams": [],
+      "log_channel_id": null,
+      "max_slots": 5
+    },
+    "config_help_form": {
+      "enabled": false,
+      "forms": {},
+      "log_channel_id": null
+    },
+    "config_help_membercounter": {
+      "emojis": {
+        "0": "0",
+        "1": "1",
+        "2": "2",
+        "3": "3",
+        "4": "4",
+        "5": "5",
+        "6": "6",
+        "7": "7",
+        "8": "8",
+        "9": "9"
+      },
+      "enabled": false,
+      "last_topic_count": null,
+      "last_topic_update": 0.0,
+      "topic_channel_id": null,
+      "topic_message": null
+    },
+    "config_help_reacoes_usuario": {
+      "channels": [],
+      "enabled": false,
+      "users": {}
+    },
+    "config_influencer_system": {
+      "enabled": false,
+      "influencers": [],
+      "log_channel_id": null,
+      "max_slots": 5
+    },
+    "config_mention": {
+      "action": "delete",
+      "alert_channel_id": null,
+      "alert_message": "",
+      "auto_timeout_seconds": 300,
+      "channel_limit_count": 10,
+      "channel_limit_seconds": 60,
+      "enabled": false,
+      "exempt_roles": [],
+      "exempt_users": [],
+      "ignored_channels": [],
+      "log_channel_id": null,
+      "roles_monitored": [],
+      "user_limit_count": 3,
+      "user_limit_seconds": 60
+    },
+    "config_movcall": {
+      "category_ids": [],
+      "count_muted": false,
+      "double_time": {
+        "days": [],
+        "enabled": false,
+        "end": null,
+        "start": null
+      },
+      "enabled": false,
+      "last_reset": null,
+      "role_ids": [],
+      "users": {}
+    },
+    "config_movcall_rewards": {
+      "banner_url": null,
+      "embed_color": 10181046,
+      "enabled": false,
+      "last_reset": null,
+      "log_channel_id": null,
+      "rank_channel_id": null,
+      "rank_message_id": null,
+      "reset_days": 7,
+      "role_hours": {},
+      "top1_role_id": null
+    },
+    "config_ranking": {
+      "count_channels": [],
+      "enabled": false,
+      "level_roles": {},
+      "log_channel_id": null,
+      "messages_per_level": 100,
+      "users": {}
+    },
+    "filtering": {},
+    "points_data": {
+      "users": {
+        "1330905639429476373": {
+          "call_seconds": 0,
+          "message_count": 3
+        }
+      }
+    },
+    "random": {
+      "banner_channel_id": null,
+      "banner_urls": [],
+      "enabled": false,
+      "gif_channel_id": null,
+      "gif_urls": [],
+      "icon_channel_id": null,
+      "icon_urls": []
+    }
+  },
+  "1471037989931978855": {
+    "config_antban": {
+      "cargos_antban": [],
+      "cargos_permitidos": [],
+      "enabled": false,
+      "log_channel": null
+    },
+    "config_calendario": {
+      "aniversarios": {},
+      "canal_calendario": null,
+      "canal_parabens": null,
+      "cargo_aniversario": null,
+      "embed_calendario_id": null,
+      "enabled": false,
+      "mensagem_parabens": null,
+      "parabens_hoje": [],
+      "ultimo_dia": null
+    },
+    "config_familias": {
+      "absence_days": 0,
+      "families": {},
+      "logs_channel_id": null,
+      "next_family_id": 1,
+      "rank_banner_url": null,
+      "rank_channel_id": null,
+      "rank_color": 10181046,
+      "rank_message_id": null
+    },
+    "config_filtering_backup": {
+      "backup_data": {},
+      "enabled": false,
+      "exempt_roles": [],
+      "last_backup_time": null,
+      "log_channel_id": null,
+      "reset_window": 3600
+    },
+    "config_help_autocargo": {
+      "booster_role_id": null,
+      "bot_role_id": null,
+      "enabled": false,
+      "member_role_id": null
+    },
+    "config_help_automsg": {
+      "enabled": false,
+      "messages": []
+    },
+    "config_help_automute": {
+      "enabled": false,
+      "immune_roles": [],
+      "log_channel_id": null,
+      "mod_role_id": null,
+      "mute_role_id": null
+    },
+    "config_help_biochecker": {
+      "enabled": false,
+      "log_channel_id": null,
+      "monitored_roles": [],
+      "reward_role_id": null,
+      "target_text": "",
+      "user_token": ""
+    },
+    "config_help_form": {
+      "enabled": false,
+      "forms": {},
+      "log_channel_id": null
+    },
+    "config_help_logs": {
+      "enabled": false,
+      "log_avatar_channel_id": null,
+      "log_msg_delete_channel_id": null,
+      "log_msg_edit_channel_id": null,
+      "log_nickname_channel_id": null,
+      "log_voice_channel_id": null
+    },
+    "config_help_membercounter": {
+      "emojis": {
+        "0": "0",
+        "1": "1",
+        "2": "2",
+        "3": "3",
+        "4": "4",
+        "5": "5",
+        "6": "6",
+        "7": "7",
+        "8": "8",
+        "9": "9"
+      },
+      "enabled": false,
+      "last_topic_count": null,
+      "last_topic_update": 0.0,
+      "topic_channel_id": null,
+      "topic_message": null
+    },
+    "config_movcall": {
+      "category_ids": [],
+      "count_muted": false,
+      "double_time": {
+        "days": [],
+        "enabled": false,
+        "end": null,
+        "start": null
+      },
+      "enabled": false,
+      "last_reset": null,
+      "role_ids": [],
+      "users": {}
+    },
+    "config_movcall_rewards": {
+      "banner_url": null,
+      "embed_color": 10181046,
+      "enabled": false,
+      "last_reset": null,
+      "log_channel_id": null,
+      "rank_channel_id": null,
+      "rank_message_id": null,
+      "reset_days": 7,
+      "role_hours": {},
+      "top1_role_id": null
+    },
+    "random": {
+      "banner_channel_id": null,
+      "banner_urls": [],
+      "enabled": false,
+      "gif_channel_id": null,
+      "gif_urls": [],
+      "icon_channel_id": null,
+      "icon_urls": []
+    }
+  }
+}

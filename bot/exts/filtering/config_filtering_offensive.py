@@ -19,9 +19,9 @@ from bot.exts.backend.menu import BackToModuleButton, HomeButton
 MENU_INFO = []
 
 SECTION = "config_filtering_offensive"
-TITLE = "Ant fake"
+TITLE = "Anti Fake"
 DESCRIPTION = (
-    "Sistema de proteção focado em impedir a entrada de contas suspeitas, contas recém-criadas, "
+    "Sistema de proteccao focado em impedir a entrada de contas suspeitas, contas recem-criadas, "
     "alts, trolls e utilizadores criados apenas para raids ou spam dentro do servidor."
 )
 
@@ -93,7 +93,7 @@ async def build_panel(
     embed = discord.Embed(
         title=TITLE,
         description=DESCRIPTION,
-        color=0x2ECC71 if enabled else 0xE74C3C,
+        color=0xFFFFFF,
     )
 
     if owner_id:
@@ -103,12 +103,12 @@ async def build_panel(
             inline=False,
         )
 
-    # Informações do status
-    embed.add_field(name="Status da Proteção", value="🟢 Ativa" if enabled else "🔴 Inativa", inline=True)
-    embed.add_field(name="Idade Mínima da Conta", value=f"`{min_days}` dia(s)", inline=True)
-    
+    # Informacoes do status
+    embed.add_field(name="Status da Proteccao", value="Ativa" if enabled else "Inativa", inline=True)
+    embed.add_field(name="Idade Minima da Conta", value=f"`{min_days}` dia(s)", inline=True)
+
     log_ch = guild.get_channel(log_channel_id) if log_channel_id else None
-    embed.add_field(name="Canal de Logs", value=log_ch.mention if log_ch else "Não configurado", inline=True)
+    embed.add_field(name="Canal de Logs", value=log_ch.mention if log_ch else "Nao configurado", inline=True)
 
     if bot.user and bot.user.display_avatar:
         embed.set_thumbnail(url=bot.user.display_avatar.url)
@@ -116,7 +116,7 @@ async def build_panel(
         text=guild.name,
         icon_url=guild.icon.url if guild.icon else None,
     )
-    
+
     view = ConfigView(bot, owner_id or 0, "filtering", guild_id=guild.id)
     return embed, view
 
@@ -139,7 +139,7 @@ class ConfigView(SectionConfigView):
         )
         self.guild_id = guild_id
 
-        # Remover botões herdados
+        # Remover botoes herdados
         voltar_btn: discord.ui.Item | None = None
         for child in list(self.children):
             self.remove_item(child)
@@ -158,7 +158,7 @@ class ConfigView(SectionConfigView):
         self.add_item(SetLogButton())
         self.add_item(ResetAllButton())
 
-        # Row 2: Voltar e Início
+        # Row 2: Voltar e Inicio
         if voltar_btn is not None:
             self.add_item(voltar_btn)
         else:
@@ -166,11 +166,11 @@ class ConfigView(SectionConfigView):
         self.add_item(HomeButton())
 
 
-# Botão de Ativar/Desativar
+# Botao de Ativar/Desativar
 class ToggleGeneralButton(discord.ui.Button):
     def __init__(self, active: bool) -> None:
         super().__init__(
-            label="🟢 Ativado" if active else "🔴 Desativado",
+            label="Ativado" if active else "Desativado",
             style=discord.ButtonStyle.success if active else discord.ButtonStyle.danger,
             row=0,
         )
@@ -178,7 +178,7 @@ class ToggleGeneralButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
 
         await interaction.response.defer()
@@ -188,7 +188,7 @@ class ToggleGeneralButton(discord.ui.Button):
         await _refresh(interaction, view)
 
 
-# Botão para definir quantidade de dias
+# Botao para definir quantidade de dias
 class SetDaysButton(discord.ui.Button):
     def __init__(self) -> None:
         super().__init__(
@@ -200,17 +200,17 @@ class SetDaysButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
 
         embed = discord.Embed(
-            title="Definir Idade Mínima",
+            title="Definir Idade Minima",
             description=(
-                "Informe quantos dias de criação mínimas a conta do usuário deverá ter para poder entrar no servidor!\n\n"
+                "Informe quantos dias de criacao minimas a conta do usuario devera ter para poder entrar no servidor.\n\n"
                 "**EXEMPLO:**\n"
-                "Se for no mínimo 3 dias, você deverá digitar apenas `3` para eu coletar!"
+                "Se for no minimo 3 dias, voce devera digitar apenas `3` para eu coletar."
             ),
-            color=0x3498DB,
+            color=0xFFFFFF,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -220,7 +220,10 @@ class SetDaysButton(discord.ui.Button):
         try:
             msg = await view.bot.wait_for("message", check=check, timeout=60.0)
         except asyncio.TimeoutError:
-            await interaction.followup.send("Tempo esgotado. Nenhuma alteração foi feita.", ephemeral=True)
+            await interaction.followup.send(
+                embed=discord.Embed(title="Tempo Esgotado", description="Nenhuma alteracao foi feita.", color=0xFFFFFF),
+                ephemeral=True,
+            )
             return
 
         val = msg.content.strip()
@@ -235,15 +238,28 @@ class SetDaysButton(discord.ui.Button):
                 cfg = _cfg(view.bot, interaction.guild_id)
                 cfg["min_days"] = dias
                 _save(view.bot)
-                await interaction.followup.send(f"Idade mínima da conta atualizada para `{dias}` dia(s)!", ephemeral=True)
+                await interaction.followup.send(
+                    embed=discord.Embed(
+                        title="Idade Minima Atualizada",
+                        description=f"Idade minima da conta atualizada para `{dias}` dia(s).",
+                        color=0xFFFFFF,
+                    ),
+                    ephemeral=True,
+                )
                 await _refresh(interaction, view)
             else:
-                await interaction.followup.send("❌ Por favor, envie um número inteiro positivo.", ephemeral=True)
+                await interaction.followup.send(
+                    embed=discord.Embed(title="Valor Invalido", description="Por favor, envie um numero inteiro positivo.", color=0xFFFFFF),
+                    ephemeral=True,
+                )
         else:
-            await interaction.followup.send("❌ Valor inválido. Envie apenas um número inteiro.", ephemeral=True)
+            await interaction.followup.send(
+                embed=discord.Embed(title="Valor Invalido", description="Valor invalido. Envie apenas um numero inteiro.", color=0xFFFFFF),
+                ephemeral=True,
+            )
 
 
-# Botão para definir canal de Log
+# Botao para definir canal de Log
 class SetLogButton(discord.ui.Button):
     def __init__(self) -> None:
         super().__init__(
@@ -255,7 +271,7 @@ class SetLogButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
 
         await interaction.response.send_modal(
@@ -283,11 +299,17 @@ class LogsModal(discord.ui.Modal, title="Definir Canal de Logs"):
         await interaction.response.defer()
         parsed_id = _parse_id(self.canal.value)
         if parsed_id is None:
-            await interaction.followup.send("Canal inválido.", ephemeral=True)
+            await interaction.followup.send(
+                embed=discord.Embed(title="Erro", description="Canal invalido.", color=0xFFFFFF),
+                ephemeral=True,
+            )
             return
         channel = interaction.guild.get_channel(parsed_id)
         if channel is None:
-            await interaction.followup.send(f"Canal com ID {parsed_id} não encontrado.", ephemeral=True)
+            await interaction.followup.send(
+                embed=discord.Embed(title="Erro", description=f"Canal com ID {parsed_id} nao encontrado.", color=0xFFFFFF),
+                ephemeral=True,
+            )
             return
 
         cfg = _cfg(self.bot, self.guild_id)
@@ -298,7 +320,7 @@ class LogsModal(discord.ui.Modal, title="Definir Canal de Logs"):
         await self.parent_message.edit(embed=embed, view=new_view)
 
 
-# Botão de Resetar
+# Botao de Resetar
 class ResetAllButton(discord.ui.Button):
     def __init__(self) -> None:
         super().__init__(
@@ -310,7 +332,7 @@ class ResetAllButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
 
         await interaction.response.defer()
@@ -320,7 +342,7 @@ class ResetAllButton(discord.ui.Button):
         await interaction.message.edit(embed=embed, view=new_view)
 
 # ---------------------------------------------------------------------------
-# Listener Cog de Eventos (Proteção Anti-Fake real)
+# Listener Cog de Eventos (Proteccao Anti-Fake real)
 # ---------------------------------------------------------------------------
 
 class AntiFakeListener(commands.Cog):
@@ -340,7 +362,7 @@ class AntiFakeListener(commands.Cog):
         account_age_days = (now - created_at).days
 
         if account_age_days < min_days:
-            reason = f"Anti-Fake: Conta criada há {account_age_days} dias (mínimo exigido: {min_days} dias)"
+            reason = f"Anti-Fake: Conta criada ha {account_age_days} dias (minimo exigido: {min_days} dias)"
             try:
                 await member.kick(reason=reason)
             except discord.Forbidden:
@@ -353,14 +375,14 @@ class AntiFakeListener(commands.Cog):
                 if log_ch and isinstance(log_ch, discord.TextChannel):
                     embed = discord.Embed(
                         title="Anti-Fake — Entrada Bloqueada",
-                        color=0xE74C3C,
+                        color=0xFFFFFF,
                         timestamp=now,
                     )
-                    embed.add_field(name="Usuário", value=f"{member.mention} ({member} / ID: {member.id})", inline=False)
+                    embed.add_field(name="Usuario", value=f"{member.mention} ({member} / ID: {member.id})", inline=False)
                     embed.add_field(name="Idade da Conta", value=f"`{account_age_days}` dia(s) (Criada em: {created_at.strftime('%d/%m/%Y %H:%M')})", inline=True)
-                    embed.add_field(name="Mínimo Exigido", value=f"`{min_days}` dia(s)", inline=True)
-                    embed.add_field(name="Ação Executada", value="`Expulso (Kick)`", inline=True)
-                    
+                    embed.add_field(name="Minimo Exigido", value=f"`{min_days}` dia(s)", inline=True)
+                    embed.add_field(name="Acao Executada", value="`Expulso (Kick)`", inline=True)
+
                     if self.bot.user and self.bot.user.display_avatar:
                         embed.set_thumbnail(url=self.bot.user.display_avatar.url)
                     embed.set_footer(

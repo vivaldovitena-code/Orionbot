@@ -1,0 +1,25 @@
+📊 EMBED PRINCIPAL (Cria formularios e questionarios de inscricao para utilizadores.)
+│
+├── 
+│
+├── crinar canal 
+│   ├── o bot pergunta em que categroia eu vou querer criar o canal 
+│   ├── Próximo UNLOCK: 08:00 UTC
+│   └── Última ação: Lock / Unloc
+│
+└── 🔘 gerencenriar canais (me permite gerenciar os canais que vão ser criador nas cateoria que foram definidas  )
+    │
+    ├── 🟢 CONTROLO RÁPIDO
+    │   ├── 🔒 Fechar agora
+    │   ├── 🔓 Abrir agora
+    │   
+    ├── ⚙️ CONFIGURAÇÃO
+    │   ├── ⏰ Definir horários
+    │
+    ├── 🛡️ REGRAS
+    │   ├── 👥 Cargo bloqueado
+    │   ├── 🛡️ Cargos imunes
+    │
+    ├── log permite adicionar os o canal de logs 
+    │
+    └── permissõe ( permissões do canal que vai sercriador) 

@@ -32,6 +32,8 @@ DEFAULTS: dict[str, Any] = {
     "log_channel_id": None,
 }
 
+WHITE_COLOR = 0xFFFFFF
+
 # ---------------------------------------------------------------------------
 # Helpers de parse e config
 # ---------------------------------------------------------------------------
@@ -75,6 +77,20 @@ async def _refresh(interaction: discord.Interaction, view: "ConfigView") -> None
     )
     await interaction.message.edit(embed=embed, view=new_view)
 
+
+def _white_embed(title: str, description: str) -> discord.Embed:
+    return discord.Embed(title=title, description=description, color=WHITE_COLOR)
+
+
+def _format_window(reset_window: int) -> str:
+    if reset_window <= 0:
+        return "Sem reset automático"
+    if reset_window >= 3600:
+        hours = reset_window / 3600
+        return f"{hours:.1f} hora(s)" if hours % 1 != 0 else f"{int(hours)} hora(s)"
+    minutes = reset_window / 60
+    return f"{minutes:.1f} minuto(s)" if minutes % 1 != 0 else f"{int(minutes)} minuto(s)"
+
 # ---------------------------------------------------------------------------
 # Builder do embed do painel (retorna tuplo de Embed e View)
 # ---------------------------------------------------------------------------
@@ -84,7 +100,7 @@ async def build_panel(
     bot: Any,
     config: Any,
     owner_id: int | None = None,
-) -> tuple[discord.Embed, ConfigView]:
+) -> tuple[discord.Embed, "ConfigView"]:
     cfg = _cfg(bot, guild.id)
 
     enabled = cfg.get("enabled", False)
@@ -93,51 +109,59 @@ async def build_panel(
 
     embed = discord.Embed(
         title=TITLE,
-        description=DESCRIPTION,
-        color=0x2ECC71 if enabled else 0xE74C3C,
+        color=WHITE_COLOR,
     )
 
-    if owner_id:
+    # Status do sistema
+    status_text = (
+        "<a:38899greenloading:1513667812088873073> Ativado"
+        if enabled
+        else "<a:31830redloading:1513667612230418494> Desativado"
+    )
+    embed.description = f"**Status do Sistema:** {status_text}"
+
+    # Administrador
+    if owner_id is not None:
         embed.add_field(
             name="Administrador",
-            value=f"<@{owner_id}> ({owner_id})",
+            value=f"<@{owner_id}> (`{owner_id}`)",
             inline=False,
         )
 
-    # Status do Sistema
-    status_text = "(Ativado)" if enabled else "(Desativado)"
-    embed.add_field(
-        name="Status do Sistema",
-        value=f"| {status_text}",
-        inline=False,
-    )
-
-    # Cargos Configurados
+    # Cargos configurados
     if roles_config:
         lines = []
         for r_id, r_info in roles_config.items():
             role = guild.get_role(int(r_id))
-            r_mention = role.mention if role else f"ID: {r_id}"
+            r_mention = role.mention if role else f"ID: `{r_id}`"
             limit = r_info.get("limit", 5)
-            lines.append(f"{r_mention}: max {limit} ban(s)")
+            lines.append(f"{r_mention} — máx. {limit} ban(s)")
         roles_text = "\n".join(lines)
     else:
         roles_text = "Nenhum cargo configurado."
-    
+
     embed.add_field(
-        name="Cargos Configurados:",
+        name="Cargos Configurados",
         value=roles_text,
         inline=False,
     )
 
-    # Reset Automático
+    # Reset automático
     if reset_window > 0:
         if reset_window >= 3600:
             hours = reset_window / 3600
-            time_text = f"A cada {hours:.1f} hora(s)" if hours % 1 != 0 else f"A cada {int(hours)} hora(s)"
+            time_text = (
+                f"A cada {hours:.1f} hora(s)"
+                if hours % 1 != 0
+                else f"A cada {int(hours)} hora(s)"
+            )
         else:
             minutes = reset_window / 60
-            time_text = f"A cada {minutes:.1f} minuto(s)" if minutes % 1 != 0 else f"A cada {int(minutes)} minuto(s)"
+            time_text = (
+                f"A cada {minutes:.1f} minuto(s)"
+                if minutes % 1 != 0
+                else f"A cada {int(minutes)} minuto(s)"
+            )
     else:
         time_text = "Não configurado"
 
@@ -147,9 +171,34 @@ async def build_panel(
         inline=False,
     )
 
+    # Canal de log
+    log_channel_id = cfg.get("log_channel_id")
+    log_ch = guild.get_channel(log_channel_id) if log_channel_id else None
+    log_text = log_ch.mention if log_ch else "Não configurado"
+
+    embed.add_field(
+        name="Canal de Log",
+        value=log_text,
+        inline=False,
+    )
+
+    # Observações
+    obs_text = (
+        "Cada cargo configurado possui um limite máximo de banimentos."
+        "Ao atingir o limite, o moderador perde todos os seus cargos automaticamente."
+        "Se houver Reset Automático, a contagem de bans zera a cada intervalo definido."
+        "Sem Reset Automático, o limite é vitalício até ser resetado manualmente."
+        "Apenas o dono do servidor está isento deste sistema de proteção."
+    )
+    embed.add_field(
+        name="<:info:1513674628629794889> Observações",
+        value=obs_text,
+        inline=False,
+    )
+
     if bot.user and bot.user.display_avatar:
         embed.set_thumbnail(url=bot.user.display_avatar.url)
-    
+
     embed.set_footer(
         text=guild.name,
         icon_url=guild.icon.url if guild.icon else None,
@@ -188,20 +237,23 @@ class ConfigView(SectionConfigView):
         cfg = _cfg(bot, guild_id) if guild_id is not None else dict(DEFAULTS)
         enabled = cfg.get("enabled", False)
 
-        # Row 1: Voltar, Ativar/Desativar, Configurar Cargo, Configurar Tempo, Resetar
+        # Row 0: Voltar, Ativar/Desativar, Configurar Cargo, Configurar Tempo
         if voltar_btn is not None:
-            voltar_btn.row = 1
+            voltar_btn.row = 0
             voltar_btn.style = discord.ButtonStyle.primary
             self.add_item(voltar_btn)
         else:
             btn = BackToModuleButton(module_slug)
-            btn.row = 1
+            btn.row = 0
             btn.style = discord.ButtonStyle.primary
             self.add_item(btn)
 
         self.add_item(ToggleGeneralButton(enabled))
         self.add_item(ConfigureCargoButton())
         self.add_item(ConfigureTimeButton())
+
+        # Row 1: Configurar Log, Resetar
+        self.add_item(ConfigureLogButton())
         self.add_item(ResetAllButton())
 
 
@@ -211,13 +263,16 @@ class ToggleGeneralButton(discord.ui.Button):
         super().__init__(
             label="Desativar" if active else "Ativar",
             style=discord.ButtonStyle.danger if active else discord.ButtonStyle.success,
-            row=1,
+            row=0,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
         await interaction.response.defer()
@@ -233,25 +288,27 @@ class ConfigureCargoButton(discord.ui.Button):
         super().__init__(
             label="Configurar Cargo",
             style=discord.ButtonStyle.secondary,
-            row=1,
+            row=0,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
-        embed = discord.Embed(
-            title="Configurar Cargo - Limite",
-            description=(
-                "Informe o cargo (mencao ou ID) e o limite de banimentos permitido!\n\n"
+        embed = _white_embed(
+            "Configurar Cargo - Limite",
+            (
+                "Informe o cargo (menção ou ID) e o limite de banimentos permitido!\n\n"
                 "Exemplo:\n"
                 "@Moderador 5\n\n"
                 "Para remover o limite de um cargo, envie:\n"
                 "@Moderador 0  ou  @Moderador resetar"
             ),
-            color=0x3498DB,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -261,7 +318,10 @@ class ConfigureCargoButton(discord.ui.Button):
         try:
             msg = await view.bot.wait_for("message", check=check, timeout=60.0)
         except asyncio.TimeoutError:
-            await interaction.followup.send("Tempo esgotado. Nenhuma alteracao foi feita.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Tempo esgotado", "Nenhuma alteração foi feita."),
+                ephemeral=True,
+            )
             return
 
         val = msg.content.strip()
@@ -276,12 +336,18 @@ class ConfigureCargoButton(discord.ui.Button):
         # Encontrar ID do cargo
         parsed_id = _parse_id(val)
         if parsed_id is None:
-            await interaction.followup.send("Cargo invalido. Mencione o cargo ou envie o ID.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Erro", "Cargo inválido. Mencione o cargo ou envie o ID."),
+                ephemeral=True,
+            )
             return
 
         role = interaction.guild.get_role(parsed_id)
         if role is None:
-            await interaction.followup.send("Cargo nao encontrado neste servidor.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Erro", "Cargo não encontrado neste servidor."),
+                ephemeral=True,
+            )
             return
 
         # Encontrar o limite
@@ -293,20 +359,38 @@ class ConfigureCargoButton(discord.ui.Button):
                 del roles_config[str(parsed_id)]
                 cfg["roles_config"] = roles_config
                 _save(view.bot)
-                await interaction.followup.send(f"Configuracao do cargo {role.name} removida!", ephemeral=True)
+                await interaction.followup.send(
+                    embed=_white_embed("Cargo removido", f"Configuração do cargo {role.name} removida!"),
+                    ephemeral=True,
+                )
             else:
-                await interaction.followup.send("Este cargo nao possui limite configurado.", ephemeral=True)
+                await interaction.followup.send(
+                    embed=_white_embed("Erro", "Este cargo não possui limite configurado."),
+                    ephemeral=True,
+                )
+                return
         elif limit_val.isdigit():
             limit = int(limit_val)
             if limit > 0:
                 roles_config[str(parsed_id)] = {"limit": limit}
                 cfg["roles_config"] = roles_config
                 _save(view.bot)
-                await interaction.followup.send(f"Limite do cargo {role.name} definido para {limit} ban(s)!", ephemeral=True)
+                await interaction.followup.send(
+                    embed=_white_embed("Cargo configurado", f"Limite do cargo {role.name} definido para {limit} ban(s)!"),
+                    ephemeral=True,
+                )
             else:
-                await interaction.followup.send("O limite deve ser maior que 0. Envie 0 para remover.", ephemeral=True)
+                await interaction.followup.send(
+                    embed=_white_embed("Erro", "O limite deve ser maior que 0. Envie 0 para remover."),
+                    ephemeral=True,
+                )
+                return
         else:
-            await interaction.followup.send("Formato invalido. Exemplo: @Moderador 5", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Erro", "Formato inválido. Exemplo: @Moderador 5"),
+                ephemeral=True,
+            )
+            return
 
         await _refresh(interaction, view)
 
@@ -317,26 +401,28 @@ class ConfigureTimeButton(discord.ui.Button):
         super().__init__(
             label="Configurar Tempo",
             style=discord.ButtonStyle.secondary,
-            row=1,
+            row=0,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
-        embed = discord.Embed(
-            title="Configurar Tempo - Reset",
-            description=(
-                "Informe o tempo para o reset automatico dos limites!\n\n"
-                "Voce pode enviar:\n"
+        embed = _white_embed(
+            "Configurar Tempo - Reset",
+            (
+                "Informe o tempo para o reset automático dos limites!\n\n"
+                "Você pode enviar:\n"
                 "3600 (em segundos)\n"
                 "30m (em minutos)\n"
                 "12h (em horas)\n\n"
                 "Digite resetar ou 0 para desativar o reset."
             ),
-            color=0x3498DB,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -346,7 +432,10 @@ class ConfigureTimeButton(discord.ui.Button):
         try:
             msg = await view.bot.wait_for("message", check=check, timeout=60.0)
         except asyncio.TimeoutError:
-            await interaction.followup.send("Tempo esgotado. Nenhuma alteracao foi feita.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Tempo esgotado", "Nenhuma alteração foi feita."),
+                ephemeral=True,
+            )
             return
 
         val = msg.content.strip().lower()
@@ -360,7 +449,10 @@ class ConfigureTimeButton(discord.ui.Button):
         if val in ("0", "resetar", "desativar", "nenhum"):
             cfg["reset_window"] = 0
             _save(view.bot)
-            await interaction.followup.send("Reset automatico desativado!", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Reset desativado", "Reset automático desativado!"),
+                ephemeral=True,
+            )
         else:
             # Parse tempo
             seconds = 0
@@ -378,12 +470,107 @@ class ConfigureTimeButton(discord.ui.Button):
                 if seconds > 0:
                     cfg["reset_window"] = seconds
                     _save(view.bot)
-                    await interaction.followup.send(f"Tempo de reset automatico definido para {seconds} segundos!", ephemeral=True)
+                    await interaction.followup.send(
+                        embed=_white_embed("Tempo configurado", f"Tempo de reset automático definido para {seconds} segundos!"),
+                        ephemeral=True,
+                    )
                 else:
-                    await interaction.followup.send("Tempo invalido.", ephemeral=True)
+                    await interaction.followup.send(
+                        embed=_white_embed("Erro", "Tempo inválido."),
+                        ephemeral=True,
+                    )
+                    return
             else:
-                await interaction.followup.send("Formato invalido. Exemplo: 12h ou 30m.", ephemeral=True)
+                await interaction.followup.send(
+                    embed=_white_embed("Erro", "Formato inválido. Exemplo: 12h ou 30m."),
+                    ephemeral=True,
+                )
+                return
 
+        await _refresh(interaction, view)
+
+
+# Botão Configurar Log
+class ConfigureLogButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(
+            label="Configurar Log",
+            style=discord.ButtonStyle.secondary,
+            row=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: ConfigView = self.view  # type: ignore[assignment]
+        if not _perm_check(interaction, view):
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
+            return
+
+        embed = _white_embed(
+            "Configurar Canal de Log",
+            (
+                "Mencione o canal ou envie o ID do canal que vai receber os logs deste módulo.\n\n"
+                "Exemplo:\n"
+                "#mod-logs  ou  123456789012345678\n\n"
+                "Digite resetar para remover o canal de log configurado."
+            ),
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        def check(m: discord.Message) -> bool:
+            return m.author.id == interaction.user.id and m.channel.id == interaction.channel.id
+
+        try:
+            msg = await view.bot.wait_for("message", check=check, timeout=60.0)
+        except asyncio.TimeoutError:
+            await interaction.followup.send(
+                embed=_white_embed("Tempo esgotado", "Nenhuma alteração foi feita."),
+                ephemeral=True,
+            )
+            return
+
+        val = msg.content.strip()
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+
+        cfg = _cfg(view.bot, interaction.guild_id)
+
+        if val.lower() == "resetar":
+            cfg["log_channel_id"] = None
+            _save(view.bot)
+            await interaction.followup.send(
+                embed=_white_embed("Log removido", "Canal de log removido com sucesso!"),
+                ephemeral=True,
+            )
+            await _refresh(interaction, view)
+            return
+
+        parsed_id = _parse_id(val)
+        if parsed_id is None:
+            await interaction.followup.send(
+                embed=_white_embed("Erro", "Canal inválido. Mencione o canal ou envie o ID."),
+                ephemeral=True,
+            )
+            return
+
+        channel = interaction.guild.get_channel(parsed_id)
+        if channel is None or not isinstance(channel, discord.TextChannel):
+            await interaction.followup.send(
+                embed=_white_embed("Erro", "Canal de texto não encontrado neste servidor."),
+                ephemeral=True,
+            )
+            return
+
+        cfg["log_channel_id"] = parsed_id
+        _save(view.bot)
+        await interaction.followup.send(
+            embed=_white_embed("Log configurado", f"Canal de log definido para {channel.mention}!"),
+            ephemeral=True,
+        )
         await _refresh(interaction, view)
 
 
@@ -399,7 +586,10 @@ class ResetAllButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
         await interaction.response.defer()
@@ -445,8 +635,11 @@ class BanLimitListener(commands.Cog):
         if not executor_roles:
             return
 
-        # Encontrar o limite mais restrito (ou o primeiro) entre os cargos do executor
-        target_role = executor_roles[0]
+        # Usar o limite mais restrito (menor) entre os cargos configurados do executor
+        target_role = min(
+            executor_roles,
+            key=lambda r: roles_config[str(r.id)].get("limit", 5),
+        )
         role_cfg = roles_config[str(target_role.id)]
         limit = role_cfg.get("limit", 5)
         reset_window = cfg.get("reset_window", 0)
@@ -467,22 +660,22 @@ class BanLimitListener(commands.Cog):
         # Verificar se ultrapassou o limite
         if len(self.ban_records[key]) > limit:
             # Ultrapassou o limite! Executar ação punitiva
-            action_performed = "Cargos de moderacao removidos"
+            action_performed = "Cargos de moderação removidos"
             try:
-                # Remove todos os cargos do moderador (exceto cargos padrão ou integrados acima do bot)
+                # Remove todos os cargos do moderador (exceto cargo padrão ou cargos acima do bot)
                 roles_to_remove = [r for r in executor.roles if not r.is_default() and r < guild.me.top_role]
                 if roles_to_remove:
                     await executor.remove_roles(*roles_to_remove, reason="Limite de Banimentos excedido.")
                     action_performed = "Cargos removidos com sucesso"
                 else:
-                    action_performed = "Nenhum cargo removido (Permissao insuficiente)"
+                    action_performed = "Nenhum cargo removido (Permissão insuficiente)"
             except discord.Forbidden:
-                action_performed = "Falha ao remover cargos (Permissao insuficiente)"
+                action_performed = "Falha ao remover cargos (Permissão insuficiente)"
 
-            # Enviar Log para canal configurado (ou fallback em outro modulo)
+            # Enviar Log para canal configurado (ou fallback em outro módulo)
             log_channel_id = cfg.get("log_channel_id")
             if not log_channel_id:
-                # Fallback inteligente para canal de logs de outros modulos
+                # Fallback inteligente para canal de logs de outros módulos
                 for slug in ["config_filtering_invites", "config_filtering_offensive", "config_filtering_spam"]:
                     sec = self.bot.get_config_section(guild.id, slug)
                     if sec.get("log_channel_id"):
@@ -494,24 +687,46 @@ class BanLimitListener(commands.Cog):
                 if log_ch and isinstance(log_ch, discord.TextChannel):
                     embed = discord.Embed(
                         title="Alerta: Limite de Banimentos Excedido",
-                        description=f"O moderador {executor.mention} atingiu o limite maximo de banimentos configurado.",
-                        color=0xE74C3C,
-                        timestamp=discord.utils.utcnow()
+                        description=f"O moderador {executor.mention} atingiu o limite máximo de banimentos configurado.",
+                        color=WHITE_COLOR,
+                        timestamp=discord.utils.utcnow(),
                     )
-                    embed.add_field(name="Moderador:", value=f"{executor.name} ({executor.id})", inline=False)
-                    embed.add_field(name="Cargo Monitorado:", value=target_role.name, inline=False)
-                    if reset_window > 0:
-                        embed.add_field(name="Limite Configurado:", value=f"{limit} ban(s) em {reset_window}s", inline=False)
-                    else:
-                        embed.add_field(name="Limite Configurado:", value=f"{limit} ban(s) (Sem reset automatico)", inline=False)
-                    embed.add_field(name="Bans no Periodo:", value=str(len(self.ban_records[key])), inline=False)
-                    embed.add_field(name="Acao Punicao:", value=action_performed, inline=False)
-                    
+                    embed.add_field(
+                        name="Moderador:",
+                        value=f"└─ {executor.name} ({executor.id})",
+                        inline=False,
+                    )
+                    embed.add_field(
+                        name="Cargo Monitorado:",
+                        value=f"└─ {target_role.name}",
+                        inline=False,
+                    )
+                    embed.add_field(
+                        name="Limite Configurado:",
+                        value=f"└─ {limit} banimento(s)",
+                        inline=False,
+                    )
+                    embed.add_field(
+                        name="Total de Bans:",
+                        value=f"└─ {len(self.ban_records[key])} banimento(s)",
+                        inline=False,
+                    )
+                    embed.add_field(
+                        name="Janela de Tempo:",
+                        value=f"└─ {_format_window(reset_window)}",
+                        inline=False,
+                    )
+                    embed.add_field(
+                        name="Ação Executada:",
+                        value=f"└─ {action_performed}",
+                        inline=False,
+                    )
+
                     if self.bot.user and self.bot.user.display_avatar:
                         embed.set_thumbnail(url=self.bot.user.display_avatar.url)
                     embed.set_footer(
                         text=guild.name,
-                        icon_url=guild.icon.url if guild.icon else None
+                        icon_url=guild.icon.url if guild.icon else None,
                     )
                     try:
                         await log_ch.send(embed=embed)

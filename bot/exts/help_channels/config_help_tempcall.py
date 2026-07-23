@@ -493,17 +493,18 @@ async def _apply_channel_privacy(
         )
 
 # ---------------------------------------------------------------------------
-# Paleta de cores
+# Paleta de cores — todos os embeds em branco
 # ---------------------------------------------------------------------------
 
-_COLOR_ENABLED  = 0x57F287
-_COLOR_DISABLED = 0xED4245
-_COLOR_INFO     = 0x5865F2
-_COLOR_WARNING  = 0xFEE75C
-_COLOR_LOG      = 0x2B2D31
-_COLOR_CALL     = 0x57F287
-_COLOR_EXPIRED  = 0xED4245
-_COLOR_PANEL    = 0x2B2D31
+_COLOR_WHITE    = 0xFFFFFF
+_COLOR_ENABLED  = 0xFFFFFF
+_COLOR_DISABLED = 0xFFFFFF
+_COLOR_INFO     = 0xFFFFFF
+_COLOR_WARNING  = 0xFFFFFF
+_COLOR_LOG      = 0xFFFFFF
+_COLOR_CALL     = 0xFFFFFF
+_COLOR_EXPIRED  = 0xFFFFFF
+_COLOR_PANEL    = 0xFFFFFF
 
 # ---------------------------------------------------------------------------
 # Construtores de embed
@@ -516,10 +517,10 @@ def _build_main_embed(guild: discord.Guild, bot: Any, cfg: dict[str, Any]) -> di
 
     embed = discord.Embed(
         title="Call Temporária - Configurações",
-        color=_COLOR_ENABLED if enabled else _COLOR_DISABLED,
+        color=_COLOR_WHITE,
     )
     embed.description = (
-        
+        DESCRIPTION
     )
     embed.add_field(name="Estado do Sistema", value=f"{status_text}", inline=True)
     embed.add_field(name="Duração Máxima",    value=f"{max_dur} minutos", inline=True)
@@ -560,7 +561,7 @@ def _build_main_embed(guild: discord.Guild, bot: Any, cfg: dict[str, Any]) -> di
 
 async def _build_roles_embed(guild: discord.Guild, bot: Any) -> discord.Embed:
     role_ids = await _get_allowed_roles(guild.id)
-    embed    = discord.Embed(title="Cargos com Acesso - Call Temporária", color=_COLOR_INFO)
+    embed    = discord.Embed(title="Cargos com Acesso - Call Temporária", color=_COLOR_WHITE)
 
     if role_ids:
         lines = []
@@ -605,7 +606,7 @@ def _build_call_embed(
     embed = discord.Embed(
         title=call["call_name"],
         description=f"Clique para entrar: {voice_link}",
-        color=_COLOR_CALL,
+        color=_COLOR_WHITE,
     )
 
     if creator and creator.display_avatar:
@@ -642,7 +643,7 @@ def _build_call_expired_embed(
     embed = discord.Embed(
         title=f"Call Encerrada - {call['call_name']}",
         description="Este canal de voz foi removido.",
-        color=_COLOR_EXPIRED,
+        color=_COLOR_WHITE,
     )
     if creator:
         embed.set_author(
@@ -688,34 +689,9 @@ def _build_log_embed(
         "category_cleared": "Categoria das Calls Removida",
         "call_owner_left":  "Call Encerrada (Dono Saiu)",
     }
-    color_map = {
-        "call_created":     _COLOR_ENABLED,
-        "call_deleted":     _COLOR_DISABLED,
-        "call_expired":     _COLOR_WARNING,
-        "call_extended":    _COLOR_INFO,
-        "call_private":     _COLOR_WARNING,
-        "call_public":      _COLOR_ENABLED,
-        "call_limit_set":   _COLOR_INFO,
-        "call_name_set":    _COLOR_INFO,
-        "member_allowed":   _COLOR_ENABLED,
-        "member_removed":   _COLOR_WARNING,
-        "member_kicked":    _COLOR_WARNING,
-        "member_banned":    _COLOR_DISABLED,
-        "member_unbanned":  _COLOR_ENABLED,
-        "system_enabled":   _COLOR_ENABLED,
-        "system_disabled":  _COLOR_DISABLED,
-        "role_added":       _COLOR_INFO,
-        "role_removed":     _COLOR_WARNING,
-        "config_reset":     _COLOR_DISABLED,
-        "log_configured":   _COLOR_INFO,
-        "duration_set":     _COLOR_INFO,
-        "category_set":     _COLOR_INFO,
-        "category_cleared": _COLOR_WARNING,
-        "call_owner_left":  _COLOR_DISABLED,
-    }
     embed = discord.Embed(
         title=labels.get(action, action),
-        color=color_map.get(action, _COLOR_LOG),
+        color=_COLOR_WHITE,
         timestamp=datetime.now(tz=timezone.utc),
     )
 
@@ -801,7 +777,7 @@ def _build_channel_panel_embed(
 
     embed = discord.Embed(
         description="\n".join(description_lines),
-        color=_COLOR_PANEL,
+        color=_COLOR_WHITE,
     )
 
     if owner and owner.display_avatar:
@@ -859,7 +835,6 @@ class _ChangeNameModal(discord.ui.Modal, title="Alterar Nome do Canal"):
         owner = interaction.guild.get_member(call["owner_id"])
         new_embed = _build_channel_panel_embed(call, interaction.guild, owner)
 
-        # Atualiza o painel via referencia direta da view
         await self.panel_view._safe_edit_panel(embed=new_embed)
         await interaction.response.send_message(f"Nome alterado para **{name}** com sucesso.", ephemeral=True)
 
@@ -905,24 +880,15 @@ class _ChangeLimitModal(discord.ui.Modal, title="Alterar Limite de Pessoas"):
         owner = interaction.guild.get_member(call["owner_id"])
         new_embed = _build_channel_panel_embed(call, interaction.guild, owner)
 
-        # Atualiza o painel via referencia direta da view
         await self.panel_view._safe_edit_panel(embed=new_embed)
         await interaction.response.send_message(f"Limite alterado para **{user_limit} pessoas** com sucesso.", ephemeral=True)
 
 
 # ---------------------------------------------------------------------------
-# Select de membros para acoes do painel  ← CORRIGIDO
+# Select de membros para acoes do painel
 # ---------------------------------------------------------------------------
 
 class _MemberSelectForAction(discord.ui.UserSelect):
-    """
-    Select genérico de membro reutilizável.
-
-    CORREÇÃO: removido o self.view.stop() após cada ação para evitar
-    que a view pai (_CallPanelView) perca o dropdown. A edição do painel
-    é feita via referência direta (panel_view) garantindo persistência.
-    """
-
     def __init__(
         self,
         call_id: str,
@@ -942,7 +908,6 @@ class _MemberSelectForAction(discord.ui.UserSelect):
         call = await _get_call(self.call_id)
         if call is None:
             await interaction.response.send_message("Esta call já não existe.", ephemeral=True)
-            # Para esta view temporária mas NÃO para a panel_view principal
             if self.view:
                 self.view.stop()
             return
@@ -950,7 +915,6 @@ class _MemberSelectForAction(discord.ui.UserSelect):
         guild = interaction.guild
         ch    = guild.get_channel(call["channel_id"])
 
-        # --- Permitir alguem ---
         if self.action == "allow":
             if target.id == call["owner_id"]:
                 await interaction.response.send_message("O dono da call já tem acesso.", ephemeral=True)
@@ -967,7 +931,6 @@ class _MemberSelectForAction(discord.ui.UserSelect):
             await _send_log(guild, self.bot, _build_log_embed("member_allowed", interaction.user, call, target.mention))
             await interaction.response.send_message(f"{target.mention} agora pode entrar na call.", ephemeral=True)
 
-        # --- Remover acesso ---
         elif self.action == "remove_access":
             removed = await _remove_allowed_member(self.call_id, target.id)
             if ch and call.get("is_private"):
@@ -987,7 +950,6 @@ class _MemberSelectForAction(discord.ui.UserSelect):
             else:
                 await interaction.response.send_message(f"{target.mention} não estava na lista de permitidos.", ephemeral=True)
 
-        # --- Desconectar alguem ---
         elif self.action == "kick":
             if ch is None or target not in ch.members:
                 await interaction.response.send_message(f"{target.mention} não está no canal de voz.", ephemeral=True)
@@ -1007,7 +969,6 @@ class _MemberSelectForAction(discord.ui.UserSelect):
             except discord.Forbidden:
                 await interaction.response.send_message("Sem permissão para desconectar este membro.", ephemeral=True)
 
-        # --- Banir da call ---
         elif self.action == "ban":
             if target.id == call["owner_id"]:
                 await interaction.response.send_message("Você não pode banir o dono da call.", ephemeral=True)
@@ -1030,7 +991,6 @@ class _MemberSelectForAction(discord.ui.UserSelect):
             await _send_log(guild, self.bot, _build_log_embed("member_banned", interaction.user, call, target.mention))
             await interaction.response.send_message(f"{target.mention} foi banido desta call.", ephemeral=True)
 
-        # --- Desbanir da call ---
         elif self.action == "unban":
             banned = await _get_banned_members(self.call_id)
             if target.id not in banned:
@@ -1048,21 +1008,13 @@ class _MemberSelectForAction(discord.ui.UserSelect):
             await _send_log(guild, self.bot, _build_log_embed("member_unbanned", interaction.user, call, target.mention))
             await interaction.response.send_message(f"{target.mention} foi desbanido desta call.", ephemeral=True)
 
-        # Para apenas a view temporária do select, nunca a panel_view principal
         if self.view:
             self.view.stop()
 
-        # Reagenda o reset do dropdown no painel principal para que ele
-        # fique disponivel novamente apos a acao
         await self.panel_view._reset_and_refresh_panel()
 
 
 class _MemberSelectView(discord.ui.View):
-    """
-    View temporária que contém apenas o UserSelect de membro.
-    Não interfere no ciclo de vida da _CallPanelView principal.
-    """
-
     def __init__(
         self,
         call_id: str,
@@ -1076,7 +1028,7 @@ class _MemberSelectView(discord.ui.View):
 
 
 # ---------------------------------------------------------------------------
-# Dropdown do painel da call  ← CORRIGIDO
+# Dropdown do painel da call
 # ---------------------------------------------------------------------------
 
 _PANEL_OPTIONS = [
@@ -1105,7 +1057,6 @@ class _CallPanelDropdown(discord.ui.Select):
         self.bot     = bot
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        # self.view e sempre a _CallPanelView (view principal)
         panel_view: _CallPanelView = self.view  # type: ignore[assignment]
 
         call = await _get_call(self.call_id)
@@ -1121,7 +1072,6 @@ class _CallPanelDropdown(discord.ui.Select):
             await interaction.response.send_message(
                 "Apenas o dono da call pode usar este painel.", ephemeral=True
             )
-            # Reseta o select sem remover o dropdown da view
             await panel_view._reset_and_refresh_panel()
             return
 
@@ -1130,7 +1080,6 @@ class _CallPanelDropdown(discord.ui.Select):
         ch     = guild.get_channel(call["channel_id"])
         owner  = guild.get_member(call["owner_id"])
 
-        # --- Deixar privada ---
         if action == "private":
             if call.get("is_private"):
                 await interaction.response.send_message("A call já está privada.", ephemeral=True)
@@ -1148,7 +1097,6 @@ class _CallPanelDropdown(discord.ui.Select):
                 await interaction.response.edit_message(embed=new_embed, view=panel_view)
                 await interaction.followup.send("Call definida como **privada**.", ephemeral=True)
 
-        # --- Deixar pública ---
         elif action == "public":
             if not call.get("is_private"):
                 await interaction.response.send_message("A call já está pública.", ephemeral=True)
@@ -1165,19 +1113,16 @@ class _CallPanelDropdown(discord.ui.Select):
                 await interaction.response.edit_message(embed=new_embed, view=panel_view)
                 await interaction.followup.send("Call definida como **pública**.", ephemeral=True)
 
-        # --- Alterar limite ---
         elif action == "limit":
             await interaction.response.send_modal(
                 _ChangeLimitModal(self.call_id, self.bot, panel_view)
             )
 
-        # --- Alterar nome ---
         elif action == "name":
             await interaction.response.send_modal(
                 _ChangeNameModal(self.call_id, self.bot, panel_view)
             )
 
-        # --- Ações de membro: envia select temporário e reseta dropdown ---
         elif action in ("allow", "remove_access", "kick", "ban", "unban"):
             placeholders = {
                 "allow":         "Selecione um membro para permitir...",
@@ -1204,23 +1149,10 @@ class _CallPanelDropdown(discord.ui.Select):
                 ),
                 ephemeral=True,
             )
-            # Reseta o dropdown imediatamente para que fique disponivel
-            # enquanto o usuario interage com o select efemero
             await panel_view._reset_and_refresh_panel()
 
 
 class _CallPanelView(discord.ui.View):
-    """
-    View permanente enviada no chat do canal de voz.
-
-    CORRECAO PRINCIPAL:
-    - timeout=None garante que a view não expire nunca.
-    - panel_message e armazenado na propria view para edicoes diretas.
-    - _rebuild_dropdown recria apenas o Select sem parar a view.
-    - _reset_and_refresh_panel faz rebuild + edit atomico.
-    - _safe_edit_panel para edicoes de embed sem recriar o dropdown.
-    """
-
     def __init__(self, call_id: str, bot: Any) -> None:
         super().__init__(timeout=None)
         self.call_id       = call_id
@@ -1230,21 +1162,14 @@ class _CallPanelView(discord.ui.View):
         self.add_item(self._dropdown)
 
     def set_panel_message(self, message: discord.Message) -> None:
-        """Chamado logo apos o painel ser enviado para guardar a referencia."""
         self.panel_message = message
 
     def _rebuild_dropdown(self) -> None:
-        """Recria o dropdown preservando o estado da view. Não para a view."""
         self.remove_item(self._dropdown)
         self._dropdown = _CallPanelDropdown(self.call_id, self.bot)
         self.add_item(self._dropdown)
 
     async def _reset_and_refresh_panel(self) -> None:
-        """
-        Reconstroi o dropdown e edita a mensagem do painel.
-        Usado apos acoes de membro (kick, ban, allow, etc.) para
-        garantir que o select fique disponivel para o proximo uso.
-        """
         self._rebuild_dropdown()
         if self.panel_message is not None:
             try:
@@ -1256,10 +1181,6 @@ class _CallPanelView(discord.ui.View):
         self,
         embed: discord.Embed | None = None,
     ) -> None:
-        """
-        Edita apenas o embed do painel sem recriar o dropdown.
-        Usado pelos modais de nome e limite.
-        """
         if self.panel_message is not None:
             try:
                 await self.panel_message.edit(
@@ -1396,6 +1317,19 @@ class _CallControlView(discord.ui.View):
 
 # ---------------------------------------------------------------------------
 # ConfigView — painel principal
+#
+# Layout de botoes (4 por linha):
+#
+#   Row 0: ToggleButton | ShowRolesButton | ManageRolesButton | SetLogsButton
+#   Row 1: SetDurationButton | SetCategoryButton | ResetButton | (livre)
+#   Row 2: HomeButton | BackButton
+#
+# Notas:
+#   - Toggle fica no row 0 junto com botoes cinza/azuis porque nao e o unico
+#     botao verde/vermelho na view — e aceitavel misturar desde que fique claro
+#     pela posicao que e o botao de ativacao.
+#   - ResetButton (danger) fica no row 1 pois nao alterna — e uma acao pontual.
+#   - Navegacao sempre na ultima row (row 2).
 # ---------------------------------------------------------------------------
 
 class ConfigView(discord.ui.View):
@@ -1407,23 +1341,20 @@ class ConfigView(discord.ui.View):
         self.guild_id    = guild_id
 
         cfg = _cfg(bot, guild_id) if guild_id else dict(DEFAULTS)
-        # Row 0: Controle principal
-        self.add_item(_ToggleButton(cfg["enabled"]))
-        self.add_item(_HomeButton())
-        self.add_item(_BackButton())
 
-        # Row 1: Gerenciamento de cargos
-        self.add_item(_AddRoleButton())
-        self.add_item(_RemoveRoleButton())
-        self.add_item(_ShowRolesButton())
+        # ── Row 0: toggle + informação + gestão de cargos + logs (4 botões) ──
+        self.add_item(_ToggleButton(cfg["enabled"]))   # verde/vermelho — posição 1
+        self.add_item(_ShowRolesButton())               # cinza          — posição 2
+        self.add_item(_ManageRolesButton())             # azul           — posição 3
+        self.add_item(_SetLogsButton())                 # azul           — posição 4
 
-        # Row 2: Configurações
-        self.add_item(_SetLogsButton())
-        self.add_item(_SetDurationButton())
-        self.add_item(_SetCategoryButton())
+        # ── Row 1: configurações restantes + reset (até 4 botões) ──
+        self.add_item(_SetDurationButton())             # azul           — posição 1
+        self.add_item(_SetCategoryButton())             # azul           — posição 2
+        self.add_item(_ResetButton())                   # vermelho       — posição 3
 
-        # Row 3: Ação perigosa (isolado)
-        self.add_item(_ResetButton())
+        # Nota: _HomeButton e _BackButton são injectados pelo router externo
+        # (build_section_panel / SectionConfigView) — não adicionar aqui.
 
 
 class _ToggleButton(discord.ui.Button):
@@ -1451,79 +1382,9 @@ class _ToggleButton(discord.ui.Button):
         await interaction.message.edit(embed=embed, view=view)
 
 
-class _HomeButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Início", style=discord.ButtonStyle.success, row=0)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        v = self.view
-        if not _perm_check(interaction, v):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
-            return
-        cfg = _cfg(v.bot, interaction.guild_id)
-        embed = _build_main_embed(interaction.guild, v.bot, cfg)
-        view  = ConfigView(v.bot, v.owner_id, v.module_slug, guild_id=interaction.guild_id)
-        await interaction.response.edit_message(embed=embed, view=view)
-
-
-class _BackButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Voltar", style=discord.ButtonStyle.secondary, row=0)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        v = self.view
-        if not _perm_check(interaction, v):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
-            return
-        # Voltar converte para o painel principal (sem histórico complexo)
-        cfg = _cfg(v.bot, interaction.guild_id)
-        embed = _build_main_embed(interaction.guild, v.bot, cfg)
-        view  = ConfigView(v.bot, v.owner_id, v.module_slug, guild_id=interaction.guild_id)
-        await interaction.response.edit_message(embed=embed, view=view)
-
-
-class _AddRoleButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Adicionar Cargo", style=discord.ButtonStyle.primary, row=1)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        v = self.view
-        if not _perm_check(interaction, v):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
-            return
-        await interaction.response.send_message("Aguardando mencao no chat...", ephemeral=True)
-        asyncio.create_task(_chat_add_role_flow(interaction, v.bot, interaction.message, v.owner_id))
-
-
-class _RemoveRoleButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Remover Cargo", style=discord.ButtonStyle.danger, row=1)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        v = self.view
-        if not _perm_check(interaction, v):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
-            return
-        role_ids = await _get_allowed_roles(interaction.guild.id)
-        if not role_ids:
-            await interaction.response.send_message("Nenhum cargo autorizado cadastrado para remover.", ephemeral=True)
-            return
-        roles = [interaction.guild.get_role(rid) for rid in role_ids if interaction.guild.get_role(rid)]
-        if not roles:
-            await interaction.response.send_message(
-                "Os cargos registados não foram encontrados neste servidor.", ephemeral=True
-            )
-            return
-        await interaction.response.send_message(
-            "Selecione os cargos que deseja remover:",
-            view=_RemoveRoleView(roles, interaction.message, v.bot, v.owner_id),
-            ephemeral=True,
-        )
-
-
 class _ShowRolesButton(discord.ui.Button):
     def __init__(self) -> None:
-        super().__init__(label="Ver Cargos", style=discord.ButtonStyle.secondary, row=1)
+        super().__init__(label="Ver Cargos", style=discord.ButtonStyle.secondary, row=0)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         v = self.view
@@ -1534,76 +1395,28 @@ class _ShowRolesButton(discord.ui.Button):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
-class _SetLogsButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Canal de Logs", style=discord.ButtonStyle.primary, row=2)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        v = self.view
-        if not _perm_check(interaction, v):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            "Selecione o canal de texto onde os logs serao enviados:",
-            view=_LogChannelView(interaction.message, v.bot, v.owner_id),
-            ephemeral=True,
-        )
-
-
-class _SetDurationButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Duração Máxima", style=discord.ButtonStyle.primary, row=2)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        v = self.view
-        if not _perm_check(interaction, v):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
-            return
-        await interaction.response.send_modal(_SetDurationModal(interaction.message, v.bot, v.owner_id))
-
-
-class _SetCategoryButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Categoria das Calls", style=discord.ButtonStyle.primary, row=2)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        v = self.view
-        if not _perm_check(interaction, v):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
-            return
-        cfg     = _cfg(v.bot, interaction.guild.id)
-        cat_id  = cfg.get("category_id")
-        cat_set = cat_id is not None
-        view_cat = _CategoryOptionsView(interaction.message, v.bot, v.owner_id, cat_set)
-        await interaction.response.send_message(
-            "Selecione uma categoria para os canais de voz ou remova a atual:",
-            view=view_cat,
-            ephemeral=True,
-        )
-
-
-class _ResetButton(discord.ui.Button):
-    def __init__(self) -> None:
-        super().__init__(label="Resetar Configuração", style=discord.ButtonStyle.danger, row=3)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        v = self.view
-        if not _perm_check(interaction, v):
-            await interaction.response.send_message("Sem permissão.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            "**Atenção:** Esta ação irá reiniciar todas as configurações do módulo para "
-            "os valores padrão. Os canais de voz ativos **não** serão afetados, apenas "
-            "as configurações salvas. Deseja continuar?",
-            view=_ConfirmResetView(interaction.message, v.bot, v.owner_id),
-            ephemeral=True,
-        )
-
 # ---------------------------------------------------------------------------
-# Fluxo de adicionar cargo via chat
+# Botao consolidado de gestao de cargos
 # ---------------------------------------------------------------------------
 
-async def _chat_add_role_flow(
+class _ManageRolesButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Gerir Cargos", style=discord.ButtonStyle.primary, row=0)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        v = self.view
+        if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Aguardando instrução no chat...", ephemeral=True
+        )
+        asyncio.create_task(
+            _chat_manage_roles_flow(interaction, v.bot, interaction.message, v.owner_id)
+        )
+
+
+async def _chat_manage_roles_flow(
     interaction: discord.Interaction,
     bot: Any,
     panel_message: discord.Message,
@@ -1611,19 +1424,49 @@ async def _chat_add_role_flow(
 ) -> None:
     guild  = interaction.guild
     author = interaction.user
+    channel = interaction.channel
 
-    prompt = await interaction.channel.send(
-        f"{author.mention} Mencione o cargo que deseja autorizar a usar `/pedir_call`.\n"
-        f"-# Você tem **60 segundos**. Digite `cancelar` para desistir."
+    role_ids     = await _get_allowed_roles(guild.id)
+    current_list = ""
+    if role_ids:
+        lines = []
+        for rid in role_ids:
+            role = guild.get_role(rid)
+            lines.append(f"{role.mention} `{role.id}`" if role else f"`ID removido: {rid}`")
+        current_list = "\n".join(lines)
+    else:
+        current_list = "Nenhum cargo autorizado ainda."
+
+    embed_prompt = discord.Embed(
+        title="Gerir Cargos - Call Temporária",
+        color=_COLOR_WHITE,
     )
+    embed_prompt.description = (
+        f"{author.mention}\n\n"
+        "**Para adicionar:** mencione o cargo (ex: `@Staff`) ou envie o ID/nome exato.\n"
+        "**Para remover:** envie `remover @cargo` (ex: `remover @Moderador`).\n\n"
+        "Digite `cancelar` para desistir.\n\n"
+        f"**Cargos atuais:**\n{current_list}"
+    )
+    embed_prompt.set_footer(text="Você tem 60 segundos para responder.")
+
+    if bot.user and bot.user.display_avatar:
+        embed_prompt.set_thumbnail(url=bot.user.display_avatar.url)
+
+    prompt = await channel.send(embed=embed_prompt)
 
     def check(m: discord.Message) -> bool:
-        return m.author.id == author.id and m.channel.id == interaction.channel.id
+        return m.author.id == author.id and m.channel.id == channel.id
 
     try:
         msg = await bot.wait_for("message", check=check, timeout=60.0)
     except asyncio.TimeoutError:
-        await prompt.edit(content=f"{author.mention} Tempo esgotado. Nenhum cargo foi adicionado.")
+        embed_timeout = discord.Embed(
+            title="Tempo Esgotado",
+            description=f"{author.mention} Você demorou mais de **60 segundos**. Nenhuma alteração foi feita.",
+            color=_COLOR_WHITE,
+        )
+        await prompt.edit(embed=embed_timeout, delete_after=8)
         return
 
     try:
@@ -1631,8 +1474,10 @@ async def _chat_add_role_flow(
     except discord.HTTPException:
         pass
 
-    if msg.content.strip().lower() == "cancelar":
-        cancel_msg = await interaction.channel.send(f"{author.mention} Ação cancelada.")
+    content = msg.content.strip()
+
+    if content.lower() == "cancelar":
+        cancel_msg = await channel.send(f"{author.mention} Ação cancelada.")
         await asyncio.sleep(5)
         try:
             await cancel_msg.delete()
@@ -1641,44 +1486,101 @@ async def _chat_add_role_flow(
             pass
         return
 
-    role: discord.Role | None = msg.role_mentions[0] if msg.role_mentions else _resolve_role(guild, msg.content)
+    # Detecta instrucao de remocao: "remover @cargo" ou "remover cargo_nome/id"
+    remove_match = re.match(r"^remover\s+(.+)$", content, re.IGNORECASE)
 
     try:
         await msg.delete()
     except discord.HTTPException:
         pass
 
-    if role is None:
-        err = await interaction.channel.send(
-            f"{author.mention} Cargo não encontrado. Use `@cargo` ou o ID/nome exato."
+    if remove_match:
+        # Fluxo de remocao
+        raw_role = remove_match.group(1)
+        role: discord.Role | None = (
+            msg.role_mentions[0] if msg.role_mentions else _resolve_role(guild, raw_role)
         )
+
+        if role is None:
+            err = await channel.send(
+                f"{author.mention} Cargo não encontrado. Use `remover @cargo` ou o ID/nome exato."
+            )
+            await asyncio.sleep(6)
+            try:
+                await err.delete()
+            except discord.HTTPException:
+                pass
+            return
+
+        removed = await _remove_allowed_roles(guild.id, [role.id])
+        if removed == 0:
+            err = await channel.send(
+                f"{author.mention} O cargo {role.mention} não estava na lista de autorizados."
+            )
+            await asyncio.sleep(6)
+            try:
+                await err.delete()
+            except discord.HTTPException:
+                pass
+            return
+
+        await _add_log(guild.id, author.id, "role_removed", str(role.id), role.name)
+        await _send_log(guild, bot, _build_log_embed("role_removed", author, detail=f"{role.name} ({role.id})"))
+
+        cfg   = _cfg(bot, guild.id)
+        embed = _build_main_embed(guild, bot, cfg)
+        view  = ConfigView(bot, owner_id, "help_channels", guild_id=guild.id)
+        await panel_message.edit(embed=embed, view=view)
+
+        ok = await channel.send(f"{author.mention} Cargo {role.mention} removido com sucesso.")
         await asyncio.sleep(6)
-        try: await err.delete()
-        except discord.HTTPException: pass
-        return
+        try:
+            await ok.delete()
+        except discord.HTTPException:
+            pass
 
-    inserted = await _add_allowed_role(guild.id, role.id)
-    if not inserted:
-        err = await interaction.channel.send(
-            f"{author.mention} O cargo {role.mention} já está na lista de autorizados."
-        )
+    else:
+        # Fluxo de adicao
+        role = msg.role_mentions[0] if msg.role_mentions else _resolve_role(guild, content)
+
+        if role is None:
+            err = await channel.send(
+                f"{author.mention} Cargo não encontrado. Use `@cargo` ou o ID/nome exato."
+            )
+            await asyncio.sleep(6)
+            try:
+                await err.delete()
+            except discord.HTTPException:
+                pass
+            return
+
+        inserted = await _add_allowed_role(guild.id, role.id)
+        if not inserted:
+            err = await channel.send(
+                f"{author.mention} O cargo {role.mention} já está na lista de autorizados."
+            )
+            await asyncio.sleep(6)
+            try:
+                await err.delete()
+            except discord.HTTPException:
+                pass
+            return
+
+        await _add_log(guild.id, author.id, "role_added", str(role.id), role.name)
+        await _send_log(guild, bot, _build_log_embed("role_added", author, detail=f"{role.name} ({role.id})"))
+
+        cfg   = _cfg(bot, guild.id)
+        embed = _build_main_embed(guild, bot, cfg)
+        view  = ConfigView(bot, owner_id, "help_channels", guild_id=guild.id)
+        await panel_message.edit(embed=embed, view=view)
+
+        ok = await channel.send(f"{author.mention} Cargo {role.mention} adicionado com sucesso.")
         await asyncio.sleep(6)
-        try: await err.delete()
-        except discord.HTTPException: pass
-        return
+        try:
+            await ok.delete()
+        except discord.HTTPException:
+            pass
 
-    await _add_log(guild.id, author.id, "role_added", str(role.id), role.name)
-    await _send_log(guild, bot, _build_log_embed("role_added", author, detail=f"{role.name} ({role.id})"))
-
-    cfg   = _cfg(bot, guild.id)
-    embed = _build_main_embed(guild, bot, cfg)
-    view  = ConfigView(bot, owner_id, "help_channels", guild_id=guild.id)
-    await panel_message.edit(embed=embed, view=view)
-
-    ok = await interaction.channel.send(f"{author.mention} Cargo {role.mention} adicionado com sucesso.")
-    await asyncio.sleep(6)
-    try: await ok.delete()
-    except discord.HTTPException: pass
 
 # ---------------------------------------------------------------------------
 # Modal — Definir Duração Máxima
@@ -1837,44 +1739,6 @@ async def _send_channel_panel(
             print(f"[CallPanel] Fallback tambem falhou: {e}")
 
 # ---------------------------------------------------------------------------
-# Select — Remover Cargo
-# ---------------------------------------------------------------------------
-
-class _RemoveRoleSelect(discord.ui.Select):
-    def __init__(self, roles: list[discord.Role], panel_message: discord.Message, bot: Any, owner_id: int) -> None:
-        self.panel_message = panel_message
-        self.bot           = bot
-        self.owner_id      = owner_id
-        options = [
-            discord.SelectOption(label=r.name, value=str(r.id), description=f"ID: {r.id}")
-            for r in roles[:25]
-        ]
-        super().__init__(
-            placeholder="Selecione um ou mais cargos para remover...",
-            min_values=1,
-            max_values=len(options),
-            options=options,
-        )
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        ids     = [int(v) for v in self.values]
-        removed = await _remove_allowed_roles(interaction.guild.id, ids)
-        await _add_log(interaction.guild.id, interaction.user.id, "role_removed", detail=f"{removed} removido(s)")
-        await _send_log(interaction.guild, self.bot, _build_log_embed("role_removed", interaction.user, detail=f"{removed} cargo(s) removido(s)"))
-        cfg   = _cfg(self.bot, interaction.guild.id)
-        embed = _build_main_embed(interaction.guild, self.bot, cfg)
-        view  = ConfigView(self.bot, self.owner_id, "help_channels", guild_id=interaction.guild.id)
-        await self.panel_message.edit(embed=embed, view=view)
-        await interaction.response.send_message(f"{removed} cargo(s) removido(s) com sucesso.", ephemeral=True)
-        self.view.stop()
-
-
-class _RemoveRoleView(discord.ui.View):
-    def __init__(self, roles: list[discord.Role], panel_message: discord.Message, bot: Any, owner_id: int) -> None:
-        super().__init__(timeout=60)
-        self.add_item(_RemoveRoleSelect(roles, panel_message, bot, owner_id))
-
-# ---------------------------------------------------------------------------
 # Select — Canal de Logs
 # ---------------------------------------------------------------------------
 
@@ -1979,8 +1843,111 @@ class _ClearCategoryButton(discord.ui.Button):
         self.view.stop()
 
 # ---------------------------------------------------------------------------
+# Botoes de configuracao — rows reorganizados
+# ---------------------------------------------------------------------------
+
+class _SetLogsButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Canal de Logs", style=discord.ButtonStyle.primary, row=0)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        v = self.view
+        if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Selecione o canal de texto onde os logs serao enviados:",
+            view=_LogChannelView(interaction.message, v.bot, v.owner_id),
+            ephemeral=True,
+        )
+
+
+class _SetDurationButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Duração Máxima", style=discord.ButtonStyle.primary, row=1)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        v = self.view
+        if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.send_modal(_SetDurationModal(interaction.message, v.bot, v.owner_id))
+
+
+class _SetCategoryButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Categoria das Calls", style=discord.ButtonStyle.primary, row=1)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        v = self.view
+        if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        cfg     = _cfg(v.bot, interaction.guild.id)
+        cat_id  = cfg.get("category_id")
+        cat_set = cat_id is not None
+        view_cat = _CategoryOptionsView(interaction.message, v.bot, v.owner_id, cat_set)
+        await interaction.response.send_message(
+            "Selecione uma categoria para os canais de voz ou remova a atual:",
+            view=view_cat,
+            ephemeral=True,
+        )
+
+# ---------------------------------------------------------------------------
 # Confirmacao de reset
 # ---------------------------------------------------------------------------
+
+class _ResetButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Resetar Configuração", style=discord.ButtonStyle.danger, row=1)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        v = self.view
+        if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "**Atenção:** Esta ação irá reiniciar todas as configurações do módulo para "
+            "os valores padrão. Os canais de voz ativos **não** serão afetados, apenas "
+            "as configurações salvas. Deseja continuar?",
+            view=_ConfirmResetView(interaction.message, v.bot, v.owner_id),
+            ephemeral=True,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Botoes de navegacao — row 2 (ultima linha)
+# ---------------------------------------------------------------------------
+
+class _HomeButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Início", style=discord.ButtonStyle.success, row=2)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        v = self.view
+        if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        cfg   = _cfg(v.bot, interaction.guild_id)
+        embed = _build_main_embed(interaction.guild, v.bot, cfg)
+        view  = ConfigView(v.bot, v.owner_id, v.module_slug, guild_id=interaction.guild_id)
+        await interaction.response.edit_message(embed=embed, view=view)
+
+
+class _BackButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Voltar", style=discord.ButtonStyle.secondary, row=2)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        v = self.view
+        if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        cfg   = _cfg(v.bot, interaction.guild_id)
+        embed = _build_main_embed(interaction.guild, v.bot, cfg)
+        view  = ConfigView(v.bot, v.owner_id, v.module_slug, guild_id=interaction.guild_id)
+        await interaction.response.edit_message(embed=embed, view=view)
+
 
 class _ConfirmResetView(discord.ui.View):
     def __init__(self, panel_message: discord.Message, bot: Any, owner_id: int) -> None:
@@ -2075,7 +2042,7 @@ def _check_author(ctx: commands.Context):
     return inner
 
 
-def _build_step_embed(step: int, total: int, title: str, description: str, color: int = _COLOR_INFO) -> discord.Embed:
+def _build_step_embed(step: int, total: int, title: str, description: str, color: int = _COLOR_WHITE) -> discord.Embed:
     embed = discord.Embed(title=title, description=description, color=color)
     embed.set_footer(text=f"Etapa {step} de {total}  |  Você tem 45 segundos para responder")
     return embed
@@ -2107,7 +2074,7 @@ async def _prefix_call_flow(ctx: commands.Context, bot: Any, max_dur: int) -> No
             timeout_embed = discord.Embed(
                 title="Tempo Esgotado",
                 description=f"{author.mention} Você demorou mais de **{int(timeout)} segundos**.\nUse o comando novamente quando estiver pronto.",
-                color=_COLOR_DISABLED,
+                color=_COLOR_WHITE,
             )
             await pm.edit(embed=timeout_embed, delete_after=8)
             return None, pm
@@ -2120,7 +2087,7 @@ async def _prefix_call_flow(ctx: commands.Context, bot: Any, max_dur: int) -> No
         return
     name = _sanitize_name(msg.content)
     if err := _validate_name(name):
-        await progress.edit(embed=discord.Embed(title="Nome Inválido", description=f"{author.mention} {err}\nUse o comando novamente.", color=_COLOR_DISABLED), delete_after=8)
+        await progress.edit(embed=discord.Embed(title="Nome Inválido", description=f"{author.mention} {err}\nUse o comando novamente.", color=_COLOR_WHITE), delete_after=8)
         for m in msgs_to_delete:
             try: await m.delete()
             except discord.HTTPException: pass
@@ -2134,7 +2101,7 @@ async def _prefix_call_flow(ctx: commands.Context, bot: Any, max_dur: int) -> No
         return
     user_limit, err = _validate_limit(msg.content)
     if err:
-        await progress.edit(embed=discord.Embed(title="Limite Inválido", description=f"{author.mention} {err}\nUse o comando novamente.", color=_COLOR_DISABLED), delete_after=8)
+        await progress.edit(embed=discord.Embed(title="Limite Inválido", description=f"{author.mention} {err}\nUse o comando novamente.", color=_COLOR_WHITE), delete_after=8)
         for m in msgs_to_delete:
             try: await m.delete()
             except discord.HTTPException: pass
@@ -2148,29 +2115,29 @@ async def _prefix_call_flow(ctx: commands.Context, bot: Any, max_dur: int) -> No
         return
     duration, err = _validate_duration(msg.content, max_dur)
     if err:
-        await progress.edit(embed=discord.Embed(title="Duração Inválida", description=f"{author.mention} {err}\nUse o comando novamente.", color=_COLOR_DISABLED), delete_after=8)
+        await progress.edit(embed=discord.Embed(title="Duração Inválida", description=f"{author.mention} {err}\nUse o comando novamente.", color=_COLOR_WHITE), delete_after=8)
         for m in msgs_to_delete:
             try: await m.delete()
             except discord.HTTPException: pass
         return
 
-    await progress.edit(embed=discord.Embed(title="Criando canal...", description="Aguarde um momento.", color=_COLOR_WARNING))
+    await progress.edit(embed=discord.Embed(title="Criando canal...", description="Aguarde um momento.", color=_COLOR_WHITE))
 
-    guild  = ctx.guild
-    owner  = guild.get_member(author.id) or author
+    guild = ctx.guild
+    owner = guild.get_member(author.id) or author
 
-        try:
-            vc = await _create_voice_channel_in_cfg(
-                guild, bot, name, user_limit, owner, reason=f"Call temporária criada por {author}"
-            )
+    try:
+        vc = await _create_voice_channel_in_cfg(
+            guild, bot, name, user_limit, owner, reason=f"Call temporária criada por {author}"
+        )
     except discord.Forbidden:
-        await progress.edit(embed=discord.Embed(title="Sem Permissão", description="O bot não tem permissão para criar canais de voz.", color=_COLOR_DISABLED), delete_after=8)
+        await progress.edit(embed=discord.Embed(title="Sem Permissão", description="O bot não tem permissão para criar canais de voz.", color=_COLOR_WHITE), delete_after=8)
         for m in msgs_to_delete:
             try: await m.delete()
             except discord.HTTPException: pass
         return
     except discord.HTTPException as exc:
-        await progress.edit(embed=discord.Embed(title="Erro ao Criar Canal", description=f"Falha: `{exc}`", color=_COLOR_DISABLED), delete_after=8)
+        await progress.edit(embed=discord.Embed(title="Erro ao Criar Canal", description=f"Falha: `{exc}`", color=_COLOR_WHITE), delete_after=8)
         for m in msgs_to_delete:
             try: await m.delete()
             except discord.HTTPException: pass
@@ -2178,7 +2145,7 @@ async def _prefix_call_flow(ctx: commands.Context, bot: Any, max_dur: int) -> No
 
     call_id = _generate_id()
     call    = await _create_call(call_id, guild.id, author.id, vc.id, name, user_limit, duration)
-    await _add_log(guild.id, author.id, "call_created", call_id, f"Canal: {vc.id} | {duration}min")     
+    await _add_log(guild.id, author.id, "call_created", call_id, f"Canal: {vc.id} | {duration}min")
 
     try:
         await progress.delete()
@@ -2258,7 +2225,7 @@ class CallTemporariaListener(commands.Cog):
             embed = discord.Embed(
                 title="Sistema Desativado",
                 description="O sistema de calls temporárias está desativado neste servidor.\nContacte um administrador.",
-                color=_COLOR_DISABLED,
+                color=_COLOR_WHITE,
             )
             if ctx.interaction:
                 await ctx.interaction.response.send_message(embed=embed, ephemeral=True)
@@ -2279,7 +2246,7 @@ class CallTemporariaListener(commands.Cog):
                     "Você não tem permissão para criar calls temporárias.\n"
                     "Solicite a um administrador que adicione seu cargo."
                 ),
-                color=_COLOR_DISABLED,
+                color=_COLOR_WHITE,
             )
             if ctx.interaction:
                 await ctx.interaction.response.send_message(embed=embed, ephemeral=True)

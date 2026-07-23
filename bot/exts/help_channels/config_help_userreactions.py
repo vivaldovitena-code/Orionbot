@@ -11,13 +11,13 @@ from discord.ext import commands
 # ---------------------------------------------------------------------------
 
 MENU_INFO = {
-    "name": "Reacoes Personalizadas",
-    "description": "Reage automaticamente nas mensagens de usuarios especificos com emojis configurados.",
+    "name":        "Reações Personalizadas",
+    "description": "Reage automaticamente nas mensagens de usuários específicos com emojis configurados.",
 }
 
 SECTION     = "config_help_reacoes_usuario"
-TITLE       = "Reacoes Personalizadas"
-DESCRIPTION = "Reage automaticamente nas mensagens de usuarios especificos com emojis configurados."
+TITLE       = "Reações Personalizadas"
+DESCRIPTION = "Reage automaticamente nas mensagens de usuários específicos com emojis configurados."
 
 DEFAULTS: dict[str, Any] = {
     "enabled":  False,
@@ -63,30 +63,32 @@ async def build_panel(
 
     embed = discord.Embed(
         title=TITLE,
-        color=0x2ECC71 if enabled else 0xE74C3C,
+        color=0xFFFFFF,
     )
 
-    status_text = "<a:38899greenloading:1513667812088873073>" if enabled else "<a:31830redloading:1513667612230418494>"
-    embed.add_field(name="Status", value=status_text, inline=False)
+    status_emoji = "<a:38899greenloading:1513667812088873073>" if enabled else "<a:31830redloading:1513667612230418494>"
+    embed.add_field(name="Status", value=status_emoji, inline=False)
 
-    num_users    = len(cfg.get("users", {}))
-    num_channels = len(cfg.get("channels", []))
+    num_users = len(cfg.get("users", {}))
     embed.add_field(
         name="Usuarios Configurados",
-        value=f"{num_users} usuarios",
+        value=f"{num_users} usuario(s)",
         inline=False,
     )
+
+    num_channels = len(cfg.get("channels", []))
     embed.add_field(
         name="Canais Permitidos",
-        value=f"{num_channels} canais",
+        value=f"{num_channels} canal(ais)",
         inline=False,
     )
+
     embed.add_field(
         name="<:info:1513674628629794889> Observações",
         value=(
-            "O bot ira reagir automaticamente nas mensagens "
-            "apenas nos canais permitidos usando os emojis "
-            "configurados para cada usuario especifico."
+            "O bot ira reagir automaticamente nas mensagens apenas nos "
+            "canais permitidos usando os emojis configurados para cada "
+            "usuario especifico."
         ),
         inline=False,
     )
@@ -95,15 +97,22 @@ async def build_panel(
         embed.set_thumbnail(url=bot.user.display_avatar.url)
 
     if guild.icon:
-        embed.set_footer(text=guild.name, icon_url=guild.icon.url)
+        embed.set_footer(text=f"{guild.name}  |  ID: {guild.id}", icon_url=guild.icon.url)
     else:
-        embed.set_footer(text=guild.name)
+        embed.set_footer(text=f"{guild.name}  |  ID: {guild.id}")
 
     view = ConfigView(bot, owner_id or 0, "help_channels", guild_id=guild.id)
     return embed, view
 
 # ---------------------------------------------------------------------------
 # ConfigView
+#
+# Layout de botoes (4 por linha):
+#
+#   Row 0: ToggleButton | ManageChannelsButton | ManageUsersButton | ListConfigButton
+#   Row 1: ResetButton
+#
+# Nota: Voltar e Inicio sao injetados automaticamente pelo router externo.
 # ---------------------------------------------------------------------------
 
 class ConfigView(discord.ui.View):
@@ -123,16 +132,16 @@ class ConfigView(discord.ui.View):
 
         cfg = _cfg(bot, guild_id) if guild_id else copy.deepcopy(DEFAULTS)
 
-        # row 0 — toggle (Voltar e Inicio sao injetados automaticamente pelo menu)
-        self.add_item(_ToggleButton(cfg["enabled"]))
+        # ── Row 0: toggle + configuracoes principais (4 botoes) ──
+        self.add_item(_ToggleButton(cfg["enabled"]))   # verde/vermelho — posicao 1
+        self.add_item(_ManageChannelsButton())          # cinza          — posicao 2
+        self.add_item(_ManageUsersButton())             # cinza          — posicao 3
+        self.add_item(_ListConfigButton())              # cinza          — posicao 4
 
-        # row 1 — acoes de configuracao
-        self.add_item(_ManageChannelsButton())
-        self.add_item(_ManageUsersButton())
-        self.add_item(_ListConfigButton())
+        # ── Row 1: accao destrutiva ──
+        self.add_item(_ResetButton())                   # vermelho       — posicao 1
 
-        # row 2 — accao destrutiva
-        self.add_item(_ResetButton())
+        # Nota: Voltar e Inicio sao injetados automaticamente pelo router externo.
 
 # ---------------------------------------------------------------------------
 # Botoes — row 0
@@ -149,10 +158,11 @@ class _ToggleButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         v = self.view
         if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
             return
         await interaction.response.defer()
-        cfg             = _cfg(v.bot, interaction.guild_id)
-        cfg["enabled"]  = not cfg["enabled"]
+        cfg            = _cfg(v.bot, interaction.guild_id)
+        cfg["enabled"] = not cfg["enabled"]
         _save(v.bot)
         embed, nv = await build_panel(
             interaction.guild,
@@ -162,20 +172,17 @@ class _ToggleButton(discord.ui.Button):
         )
         await interaction.message.edit(embed=embed, view=nv)
 
-# ---------------------------------------------------------------------------
-# Botoes — row 1
-# ---------------------------------------------------------------------------
 
 class _ManageChannelsButton(discord.ui.Button):
     def __init__(self) -> None:
-        super().__init__(label="Gerenciar Canais", style=discord.ButtonStyle.secondary, row=1)
+        super().__init__(label="Gerenciar Canais", style=discord.ButtonStyle.secondary, row=0)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         v = self.view
         if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
             return
 
-        # guardar referencia ao painel antes de abrir efemero
         panel_message = interaction.message
 
         select = discord.ui.ChannelSelect(
@@ -190,7 +197,6 @@ class _ManageChannelsButton(discord.ui.Button):
             selected_ids      = [ch.id for ch in select.values]
             current: set[int] = set(cfg2.get("channels", []))
 
-            # toggle: adiciona se nao estiver, remove se ja estiver
             for ch_id in selected_ids:
                 if ch_id in current:
                     current.discard(ch_id)
@@ -218,7 +224,7 @@ class _ManageChannelsButton(discord.ui.Button):
         select_view.add_item(select)
 
         await interaction.response.send_message(
-            "Selecione canais que deseja adicionar ou remover.",
+            "Selecione os canais que deseja adicionar ou remover.",
             view=select_view,
             ephemeral=True,
         )
@@ -226,32 +232,33 @@ class _ManageChannelsButton(discord.ui.Button):
 
 class _ManageUsersButton(discord.ui.Button):
     def __init__(self) -> None:
-        super().__init__(label="Gerenciar Usuarios", style=discord.ButtonStyle.secondary, row=1)
+        super().__init__(label="Gerenciar Usuários", style=discord.ButtonStyle.secondary, row=0)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         v = self.view
         if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
             return
 
         panel_message = interaction.message
 
         instrucoes = (
-            "**Gerenciar Usuarios - Reacoes Personalizadas**\n\n"
-            "**Para adicionar/editar um usuario:**\n"
-            "Digite: `@usuario (ou o ID) emoji1 emoji2 emoji3`\n\n"
-            "**Para remover um usuario:**\n"
-            "Digite: `remover @usuario (ou o ID)`\n\n"
+            "**Gerenciar Usuários - Reações Personalizadas**\n\n"
+            "**Para adicionar/editar um usuário:**\n"
+            "Digite: `@usuário (ou o ID) emoji1 emoji2 emoji3`\n\n"
+            "**Para remover um usuário:**\n"
+            "Digite: `remover @usuário (ou o ID)`\n\n"
             "**Exemplos:**\n"
             "`123456789012345678 emoji1 emoji2 emoji3`\n"
             "`remover 123456789012345678`\n\n"
-            "Digite sua resposta na proxima mensagem (30 segundos)"
+            "Digite sua resposta na próxima mensagem (30 segundos)."
         )
 
         await interaction.response.send_message(instrucoes, ephemeral=True)
 
         def check(m: discord.Message) -> bool:
             return (
-                m.author.id   == interaction.user.id
+                m.author.id    == interaction.user.id
                 and m.channel.id == interaction.channel_id
             )
 
@@ -273,13 +280,11 @@ class _ManageUsersButton(discord.ui.Button):
         users: dict[str, list[str]] = cfg.setdefault("users", {})
 
         if parts[0].lower() == "remover":
-            # remover usuario
             if len(parts) < 2:
                 return
             user_id_str = parts[1].strip("<@!>")
             users.pop(user_id_str, None)
         else:
-            # adicionar / editar usuario
             user_id_str = parts[0].strip("<@!>")
             emojis      = parts[1:]
             if not emojis:
@@ -299,61 +304,67 @@ class _ManageUsersButton(discord.ui.Button):
 
 class _ListConfigButton(discord.ui.Button):
     def __init__(self) -> None:
-        super().__init__(label="Listar Configuracoes", style=discord.ButtonStyle.secondary, row=1)
+        super().__init__(label="Listar Configurações", style=discord.ButtonStyle.secondary, row=0)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         v = self.view
         if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
             return
 
         cfg      = _cfg(v.bot, interaction.guild_id)
         users    = cfg.get("users", {})
         channels = cfg.get("channels", [])
-        
-        status_str = cfg.get("status", "Desativado")
+        enabled  = cfg.get("enabled", False)
 
-        # Construindo a lista de linhas para o Embed
-        lines: list[str] = [f"**Status:** ({status_str})\n"]
-        
-        lines.append(f"**Usuarios Configurados:** {len(users)} usuarios")
+        status_str = "Ativado" if enabled else "Desativado"
+
+        lines: list[str] = [f"**Estado:** {status_str}\n"]
+
+        lines.append(f"**Usuários Configurados:** {len(users)} usuário(s)")
         if users:
             for uid, emojis in users.items():
                 lines.append(f"> <@{uid}>: {' '.join(emojis)}")
 
-        lines.append("") # Linha em branco para separar
-        
-        lines.append(f"**Canais Permitidos:** {len(channels)} canais")
+        lines.append("")
+
+        lines.append(f"**Canais Permitidos:** {len(channels)} canal(ais)")
         if channels:
             for ch_id in channels:
                 lines.append(f"> <#{ch_id}>")
 
-        # Juntamos todas as linhas geradas e colocamos na descrição do Embed
-        descricao = "\n".join(lines)
-        
         embed = discord.Embed(
             title="Configurações do Sistema",
-            description=descricao,
-            color=discord.Color.blue() # Você pode mudar a cor se quiser!
+            description="\n".join(lines),
+            color=0xFFFFFF,
         )
 
-        # Enviamos o embed no lugar do texto simples
+        if interaction.guild.icon:
+            embed.set_footer(
+                text=interaction.guild.name,
+                icon_url=interaction.guild.icon.url,
+            )
+        else:
+            embed.set_footer(text=interaction.guild.name)
+
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 # ---------------------------------------------------------------------------
-# Botoes — row 2
+# Botoes — row 1
 # ---------------------------------------------------------------------------
 
 class _ResetButton(discord.ui.Button):
     def __init__(self) -> None:
         super().__init__(
-            label="Resetar Configuracoes",
+            label="Resetar Configurações",
             style=discord.ButtonStyle.danger,
-            row=2,
+            row=1,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         v = self.view
         if not _perm_check(interaction, v):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
             return
         await interaction.response.defer()
         cfg = _cfg(v.bot, interaction.guild_id)

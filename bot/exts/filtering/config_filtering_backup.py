@@ -34,6 +34,8 @@ DEFAULTS: dict[str, Any] = {
     "backup_data": {},  # { "channels": [...], "roles": [...] }
 }
 
+WHITE_COLOR = 0xFFFFFF
+
 # ---------------------------------------------------------------------------
 # Helpers de parse e config
 # ---------------------------------------------------------------------------
@@ -76,6 +78,26 @@ async def _refresh(interaction: discord.Interaction, view: "ConfigView") -> None
         owner_id=view.owner_id,
     )
     await interaction.message.edit(embed=embed, view=new_view)
+
+
+def _white_embed(title: str, description: str) -> discord.Embed:
+    return discord.Embed(title=title, description=description, color=WHITE_COLOR)
+
+
+def _log_base_embed(bot: Any, guild: discord.Guild, title: str, description: str) -> discord.Embed:
+    embed = discord.Embed(
+        title=title,
+        description=description,
+        color=WHITE_COLOR,
+        timestamp=discord.utils.utcnow(),
+    )
+    if bot.user and bot.user.display_avatar:
+        embed.set_thumbnail(url=bot.user.display_avatar.url)
+    embed.set_footer(
+        text=guild.name,
+        icon_url=guild.icon.url if guild.icon else None,
+    )
+    return embed
 
 
 # ---------------------------------------------------------------------------
@@ -161,7 +183,7 @@ async def build_panel(
 
     embed = discord.Embed(
         title=TITLE,
-        color=0x2ECC71 if enabled else 0xE74C3C,
+        color=WHITE_COLOR,
     )
 
     if owner_id:
@@ -172,7 +194,7 @@ async def build_panel(
         )
 
     # Status e informações de backups
-    status_text = "(Ativado)" if enabled else "(Desativado)"
+    status_text = "<a:38899greenloading:1513667812088873073> (Ativado)" if enabled else " <a:31830redloading:1513667612230418494> (Desativado)"
     
     if backup_data:
         channels_count = len(backup_data.get("channels", []))
@@ -213,11 +235,11 @@ async def build_panel(
         f"Cargos Permitidos:  {roles_text}\n"
         f"Último Backup:  {last_backup_str}"
     )
-    embed.add_field(name="Informações", value=info_text, inline=False)
+    embed.add_field(name="<:info:1513674628629794889> Informações", value=info_text, inline=False)
 
     # Observações
     obs_text = "O sistema fará backups automáticos do servidor no intervalo configurado e poderá restaurar canais/cargos excluídos por usuários não autorizados."
-    embed.add_field(name="Observações", value=obs_text, inline=False)
+    embed.add_field(name="<:info:1513674628629794889> Observações", value=obs_text, inline=False)
 
     if bot.user and bot.user.display_avatar:
         embed.set_thumbnail(url=bot.user.display_avatar.url)
@@ -292,7 +314,10 @@ class ToggleGeneralButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
         await interaction.response.defer()
@@ -323,7 +348,10 @@ class ConfigureCargosButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
         await interaction.response.send_modal(
@@ -356,19 +384,28 @@ class ExemptRolesModal(discord.ui.Modal, title="Definir Cargos Permitidos"):
         if val.lower() == "resetar":
             cfg["exempt_roles"] = []
             _save(self.bot)
-            await interaction.followup.send("Lista de cargos permitidos limpa com sucesso!", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Lista limpa", "Lista de cargos permitidos limpa com sucesso!"),
+                ephemeral=True,
+            )
             embed, new_view = await build_panel(interaction.guild, self.bot, _fetch_config(self.bot, self.guild_id), owner_id=self.owner_id)
             await self.parent_message.edit(embed=embed, view=new_view)
             return
 
         parsed_id = _parse_id(val)
         if parsed_id is None:
-            await interaction.followup.send("Cargo invalido. Use mencao ou ID numerico.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Erro", "Cargo inválido. Use menção ou ID numérico."),
+                ephemeral=True,
+            )
             return
 
         role = interaction.guild.get_role(parsed_id)
         if role is None:
-            await interaction.followup.send("Cargo nao encontrado no servidor.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Erro", "Cargo não encontrado no servidor."),
+                ephemeral=True,
+            )
             return
 
         exempt_roles = list(cfg.get("exempt_roles", []))
@@ -377,11 +414,14 @@ class ExemptRolesModal(discord.ui.Modal, title="Definir Cargos Permitidos"):
             msg = f"Cargo {role.name} removido da lista de permitidos!"
         else:
             exempt_roles.append(parsed_id)
-            msg = f"Cargo {role.name} adicionado a lista de permitidos!"
+            msg = f"Cargo {role.name} adicionado à lista de permitidos!"
 
         cfg["exempt_roles"] = exempt_roles
         _save(self.bot)
-        await interaction.followup.send(msg, ephemeral=True)
+        await interaction.followup.send(
+            embed=_white_embed("Lista atualizada", msg),
+            ephemeral=True,
+        )
 
         embed, new_view = await build_panel(interaction.guild, self.bot, _fetch_config(self.bot, self.guild_id), owner_id=self.owner_id)
         await self.parent_message.edit(embed=embed, view=new_view)
@@ -399,20 +439,22 @@ class ConfigureIntervalButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
-        embed = discord.Embed(
-            title="Definir Intervalo de Backup",
-            description=(
-                "Informe o intervalo de tempo para os backups automaticos!\n\n"
-                "Voce pode enviar:\n"
+        embed = _white_embed(
+            "Definir Intervalo de Backup",
+            (
+                "Informe o intervalo de tempo para os backups automáticos!\n\n"
+                "Você pode enviar:\n"
                 "3600 (em segundos)\n"
                 "30m (em minutos)\n"
                 "1h (em horas)\n\n"
-                "Digite resetar ou 0 para desativar o backup automatico."
+                "Digite resetar ou 0 para desativar o backup automático."
             ),
-            color=0x3498DB,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -422,7 +464,10 @@ class ConfigureIntervalButton(discord.ui.Button):
         try:
             msg = await view.bot.wait_for("message", check=check, timeout=60.0)
         except asyncio.TimeoutError:
-            await interaction.followup.send("Tempo esgotado. Nenhuma alteracao foi feita.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Tempo esgotado", "Nenhuma alteração foi feita."),
+                ephemeral=True,
+            )
             return
 
         val = msg.content.strip().lower()
@@ -436,7 +481,10 @@ class ConfigureIntervalButton(discord.ui.Button):
         if val in ("0", "resetar", "desativar", "nenhum"):
             cfg["reset_window"] = 0
             _save(view.bot)
-            await interaction.followup.send("Backup automatico desativado!", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Backup desativado", "Backup automático desativado!"),
+                ephemeral=True,
+            )
         else:
             seconds = 0
             match = re.match(r"^(\d+)([hms]?)$", val)
@@ -453,11 +501,22 @@ class ConfigureIntervalButton(discord.ui.Button):
                 if seconds > 0:
                     cfg["reset_window"] = seconds
                     _save(view.bot)
-                    await interaction.followup.send(f"Intervalo de backup automatico definido para {seconds} segundos!", ephemeral=True)
+                    await interaction.followup.send(
+                        embed=_white_embed("Intervalo configurado", f"Intervalo de backup automático definido para {seconds} segundos!"),
+                        ephemeral=True,
+                    )
                 else:
-                    await interaction.followup.send("Intervalo invalido.", ephemeral=True)
+                    await interaction.followup.send(
+                        embed=_white_embed("Erro", "Intervalo inválido."),
+                        ephemeral=True,
+                    )
+                    return
             else:
-                await interaction.followup.send("Formato invalido. Exemplo: 1h ou 30m.", ephemeral=True)
+                await interaction.followup.send(
+                    embed=_white_embed("Erro", "Formato inválido. Exemplo: 1h ou 30m."),
+                    ephemeral=True,
+                )
+                return
 
         await _refresh(interaction, view)
 
@@ -474,7 +533,10 @@ class ConfigureLogsButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
         await interaction.response.send_modal(
@@ -502,11 +564,17 @@ class LogsModal(discord.ui.Modal, title="Definir Canal de Logs"):
         await interaction.response.defer()
         parsed_id = _parse_id(self.canal.value)
         if parsed_id is None:
-            await interaction.followup.send("Canal invalido.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Erro", "Canal inválido."),
+                ephemeral=True,
+            )
             return
         channel = interaction.guild.get_channel(parsed_id)
         if channel is None:
-            await interaction.followup.send(f"Canal com ID {parsed_id} nao encontrado.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_white_embed("Erro", f"Canal com ID {parsed_id} não encontrado."),
+                ephemeral=True,
+            )
             return
 
         cfg = _cfg(self.bot, self.guild_id)
@@ -529,7 +597,10 @@ class ResetAllButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigView = self.view  # type: ignore[assignment]
         if not _perm_check(interaction, view):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=_white_embed("Acesso negado", "Sem permissão."),
+                ephemeral=True,
+            )
             return
 
         await interaction.response.defer()
@@ -574,6 +645,23 @@ class BackupListener(commands.Cog):
             except Exception:
                 pass
 
+    async def _resolve_log_channel(self, guild: discord.Guild, cfg: dict[str, Any]) -> discord.TextChannel | None:
+        log_channel_id = cfg.get("log_channel_id")
+        if not log_channel_id:
+            for slug in ["config_filtering_invites", "config_filtering_offensive", "config_filtering_spam", "config_filtering_bans"]:
+                sec = self.bot.get_config_section(guild.id, slug)
+                if sec.get("log_channel_id"):
+                    log_channel_id = sec["log_channel_id"]
+                    break
+
+        if not log_channel_id:
+            return None
+
+        log_ch = guild.get_channel(log_channel_id)
+        if log_ch and isinstance(log_ch, discord.TextChannel):
+            return log_ch
+        return None
+
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         guild = channel.guild
@@ -595,126 +683,118 @@ class BackupListener(commands.Cog):
             return
 
         # Donos do servidor ignoram restrições
+        is_authorized = False
+        punishment_performed = "Nenhuma ação necessária (usuário autorizado)"
+
         if deleter.id == guild.owner_id:
-            return
+            is_authorized = True
+        else:
+            exempt_roles = cfg.get("exempt_roles", [])
+            if any(role.id in exempt_roles for role in deleter.roles):
+                is_authorized = True
 
-        # Verificar se o deletor possui cargo isento
-        exempt_roles = cfg.get("exempt_roles", [])
-        if any(role.id in exempt_roles for role in deleter.roles):
-            return  # Autorizado!
-
-        # Canal deletado sem autorização! Executar punição ao nuker
-        punishment_performed = "Cargos de moderacao removidos"
-        try:
-            roles_to_remove = [r for r in deleter.roles if not r.is_default() and r < guild.me.top_role]
-            if roles_to_remove:
-                await deleter.remove_roles(*roles_to_remove, reason="Deletou canal sem autorizacao.")
-                punishment_performed = "Cargos removidos com sucesso"
-            else:
-                punishment_performed = "Nenhum cargo removido (Permissao insuficiente)"
-        except discord.Forbidden:
-            punishment_performed = "Falha ao remover cargos (Permissao insuficiente)"
+        if not is_authorized:
+            # Canal deletado sem autorização! Executar punição ao nuker
+            punishment_performed = "Cargos de moderação removidos"
+            try:
+                roles_to_remove = [r for r in deleter.roles if not r.is_default() and r < guild.me.top_role]
+                if roles_to_remove:
+                    await deleter.remove_roles(*roles_to_remove, reason="Deletou canal sem autorização.")
+                    punishment_performed = "Cargos removidos com sucesso"
+                else:
+                    punishment_performed = "Nenhum cargo removido (Permissão insuficiente)"
+            except discord.Forbidden:
+                punishment_performed = "Falha ao remover cargos (Permissão insuficiente)"
 
         # Tentar restaurar o canal do último backup
         backup_data = cfg.get("backup_data", {})
         channels = backup_data.get("channels", [])
-        
+
         chan_data = None
         for c in channels:
             if c.get("id") == channel.id:
                 chan_data = c
                 break
 
-        if not chan_data:
-            return
+        restore_status = "Nenhum backup encontrado para este canal"
 
-        restore_status = "Falha ao restaurar"
-        try:
-            c_type = chan_data.get("type", "text")
-            c_name = chan_data.get("name", "restaurado")
-            category_id = chan_data.get("category_id")
-            
-            category = guild.get_channel(category_id) if category_id else None
-            new_channel = None
+        if chan_data:
+            restore_status = "Falha ao restaurar"
+            try:
+                c_type = chan_data.get("type", "text")
+                c_name = chan_data.get("name", "restaurado")
+                category_id = chan_data.get("category_id")
 
-            if c_type == "text":
-                new_channel = await guild.create_text_channel(
-                    name=c_name,
-                    category=category,
-                    topic=chan_data.get("topic"),
-                    nsfw=chan_data.get("nsfw", False),
-                    reason="Restauracao automatica: Canal deletado por usuario nao autorizado."
-                )
-            elif c_type == "voice":
-                new_channel = await guild.create_voice_channel(
-                    name=c_name,
-                    category=category,
-                    reason="Restauracao automatica: Canal deletado por usuario nao autorizado."
-                )
-            elif c_type == "category":
-                new_channel = await guild.create_category(
-                    name=c_name,
-                    reason="Restauracao automatica: Categoria deletada por usuario nao autorizado."
-                )
+                category = guild.get_channel(category_id) if category_id else None
+                new_channel = None
 
-            if new_channel:
-                # Re-adicionar permissões (overwrites)
-                overwrites_data = chan_data.get("overwrites", [])
-                actual_overwrites = {}
-                for ow in overwrites_data:
-                    target_id = ow.get("target_id")
-                    is_role = ow.get("is_role", True)
-                    allow_val = ow.get("allow", 0)
-                    deny_val = ow.get("deny", 0)
-                    
-                    target = guild.get_role(target_id) if is_role else guild.get_member(target_id)
-                    if target:
-                        actual_overwrites[target] = discord.PermissionOverwrite.from_pair(
-                            discord.Permissions(allow_val),
-                            discord.Permissions(deny_val)
-                        )
-                if actual_overwrites:
-                    await new_channel.edit(overwrites=actual_overwrites)
-                
-                try:
-                    await new_channel.edit(position=chan_data.get("position", 0))
-                except Exception:
-                    pass
+                if c_type == "text":
+                    new_channel = await guild.create_text_channel(
+                        name=c_name,
+                        category=category,
+                        topic=chan_data.get("topic"),
+                        nsfw=chan_data.get("nsfw", False),
+                        reason="Restauração automática: Canal deletado por usuário não autorizado."
+                    )
+                elif c_type == "voice":
+                    new_channel = await guild.create_voice_channel(
+                        name=c_name,
+                        category=category,
+                        reason="Restauração automática: Canal deletado por usuário não autorizado."
+                    )
+                elif c_type == "category":
+                    new_channel = await guild.create_category(
+                        name=c_name,
+                        reason="Restauração automática: Categoria deletada por usuário não autorizado."
+                    )
 
-                restore_status = "Canal restaurado com sucesso"
-        except Exception as e:
-            restore_status = f"Falha ao restaurar: {str(e)}"
+                if new_channel:
+                    # Re-adicionar permissões (overwrites)
+                    overwrites_data = chan_data.get("overwrites", [])
+                    actual_overwrites = {}
+                    for ow in overwrites_data:
+                        target_id = ow.get("target_id")
+                        is_role = ow.get("is_role", True)
+                        allow_val = ow.get("allow", 0)
+                        deny_val = ow.get("deny", 0)
+
+                        target = guild.get_role(target_id) if is_role else guild.get_member(target_id)
+                        if target:
+                            actual_overwrites[target] = discord.PermissionOverwrite.from_pair(
+                                discord.Permissions(allow_val),
+                                discord.Permissions(deny_val)
+                            )
+                    if actual_overwrites:
+                        await new_channel.edit(overwrites=actual_overwrites)
+
+                    try:
+                        await new_channel.edit(position=chan_data.get("position", 0))
+                    except Exception:
+                        pass
+
+                    restore_status = "Canal restaurado com sucesso a partir do backup"
+            except Exception as e:
+                restore_status = f"Falha ao restaurar: {str(e)}"
 
         # Enviar Log
-        log_channel_id = cfg.get("log_channel_id")
-        if not log_channel_id:
-            for slug in ["config_filtering_invites", "config_filtering_offensive", "config_filtering_spam", "config_filtering_bans"]:
-                sec = self.bot.get_config_section(guild.id, slug)
-                if sec.get("log_channel_id"):
-                    log_channel_id = sec["log_channel_id"]
-                    break
-
-        if log_channel_id:
-            log_ch = guild.get_channel(log_channel_id)
-            if log_ch and isinstance(log_ch, discord.TextChannel):
-                embed = discord.Embed(
-                    title="Alerta: Canal Deletado por Usuario Nao Autorizado",
-                    description=f"O canal `{channel.name}` foi deletado por {deleter.mention}.",
-                    color=0xE74C3C,
-                    timestamp=discord.utils.utcnow()
-                )
-                embed.add_field(name="Infrator:", value=f"{deleter.name} ({deleter.id})", inline=False)
-                embed.add_field(name="Canal Deletado:", value=channel.name, inline=False)
-                embed.add_field(name="Punicao Punido:", value=punishment_performed, inline=False)
-                embed.add_field(name="Status da Restauracao:", value=restore_status, inline=False)
-                
-                if self.bot.user and self.bot.user.display_avatar:
-                    embed.set_thumbnail(url=self.bot.user.display_avatar.url)
-                embed.set_footer(text=guild.name, icon_url=guild.icon.url if guild.icon else None)
-                try:
-                    await log_ch.send(embed=embed)
-                except Exception:
-                    pass
+        log_ch = await self._resolve_log_channel(guild, cfg)
+        if log_ch:
+            embed = _log_base_embed(
+                self.bot,
+                guild,
+                "Alerta: Canal Deletado",
+                f"O canal `{channel.name}` foi deletado por {deleter.mention}.",
+            )
+            embed.add_field(name="Usuário:", value=f"{deleter.name} ({deleter.id})", inline=False)
+            embed.add_field(name="ID do Usuário:", value=str(deleter.id), inline=False)
+            embed.add_field(name="Ação Detectada:", value="Channel Delete", inline=False)
+            embed.add_field(name="Autorizado:", value="Sim" if is_authorized else "Não", inline=False)
+            embed.add_field(name="Punição Aplicada:", value=punishment_performed, inline=False)
+            embed.add_field(name="Restauração do Backup:", value=restore_status, inline=False)
+            try:
+                await log_ch.send(embed=embed)
+            except Exception:
+                pass
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role: discord.Role) -> None:
@@ -736,86 +816,79 @@ class BackupListener(commands.Cog):
         if not deleter or deleter.bot:
             return
 
+        is_authorized = False
+        punishment_performed = "Nenhuma ação necessária (usuário autorizado)"
+
         if deleter.id == guild.owner_id:
-            return
+            is_authorized = True
+        else:
+            exempt_roles = cfg.get("exempt_roles", [])
+            if any(r.id in exempt_roles for r in deleter.roles):
+                is_authorized = True
 
-        exempt_roles = cfg.get("exempt_roles", [])
-        if any(r.id in exempt_roles for r in deleter.roles):
-            return  # Autorizado!
-
-        punishment_performed = "Cargos de moderacao removidos"
-        try:
-            roles_to_remove = [r for r in deleter.roles if not r.is_default() and r < guild.me.top_role]
-            if roles_to_remove:
-                await deleter.remove_roles(*roles_to_remove, reason="Deletou cargo sem autorizacao.")
-                punishment_performed = "Cargos removidos com sucesso"
-            else:
-                punishment_performed = "Nenhum cargo removido (Permissao insuficiente)"
-        except discord.Forbidden:
-            punishment_performed = "Falha ao remover cargos (Permissao insuficiente)"
+        if not is_authorized:
+            punishment_performed = "Cargos de moderação removidos"
+            try:
+                roles_to_remove = [r for r in deleter.roles if not r.is_default() and r < guild.me.top_role]
+                if roles_to_remove:
+                    await deleter.remove_roles(*roles_to_remove, reason="Deletou cargo sem autorização.")
+                    punishment_performed = "Cargos removidos com sucesso"
+                else:
+                    punishment_performed = "Nenhum cargo removido (Permissão insuficiente)"
+            except discord.Forbidden:
+                punishment_performed = "Falha ao remover cargos (Permissão insuficiente)"
 
         backup_data = cfg.get("backup_data", {})
         roles = backup_data.get("roles", [])
-        
+
         role_data = None
         for r in roles:
             if r.get("id") == role.id:
                 role_data = r
                 break
 
-        if not role_data:
-            return
+        restore_status = "Nenhum backup encontrado para este cargo"
 
-        restore_status = "Falha ao restaurar"
-        try:
-            new_role = await guild.create_role(
-                name=role_data.get("name", "cargo-restaurado"),
-                color=discord.Color(role_data.get("color", 0)),
-                hoist=role_data.get("hoist", False),
-                mentionable=role_data.get("mentionable", False),
-                permissions=discord.Permissions(role_data.get("permissions", 0)),
-                reason="Restauracao automatica: Cargo deletado por usuario nao autorizado."
-            )
-            
+        if role_data:
+            restore_status = "Falha ao restaurar"
             try:
-                await new_role.edit(position=role_data.get("position", 1))
-            except Exception:
-                pass
-
-            restore_status = "Cargo restaurado com sucesso"
-        except Exception as e:
-            restore_status = f"Falha ao restaurar: {str(e)}"
-
-        # Enviar Log
-        log_channel_id = cfg.get("log_channel_id")
-        if not log_channel_id:
-            for slug in ["config_filtering_invites", "config_filtering_offensive", "config_filtering_spam", "config_filtering_bans"]:
-                sec = self.bot.get_config_section(guild.id, slug)
-                if sec.get("log_channel_id"):
-                    log_channel_id = sec["log_channel_id"]
-                    break
-
-        if log_channel_id:
-            log_ch = guild.get_channel(log_channel_id)
-            if log_ch and isinstance(log_ch, discord.TextChannel):
-                embed = discord.Embed(
-                    title="Alerta: Cargo Deletado por Usuario Nao Autorizado",
-                    description=f"O cargo `{role.name}` foi deletado por {deleter.mention}.",
-                    color=0xE74C3C,
-                    timestamp=discord.utils.utcnow()
+                new_role = await guild.create_role(
+                    name=role_data.get("name", "cargo-restaurado"),
+                    color=discord.Color(role_data.get("color", 0)),
+                    hoist=role_data.get("hoist", False),
+                    mentionable=role_data.get("mentionable", False),
+                    permissions=discord.Permissions(role_data.get("permissions", 0)),
+                    reason="Restauração automática: Cargo deletado por usuário não autorizado."
                 )
-                embed.add_field(name="Infrator:", value=f"{deleter.name} ({deleter.id})", inline=False)
-                embed.add_field(name="Cargo Deletado:", value=role.name, inline=False)
-                embed.add_field(name="Punicao Punido:", value=punishment_performed, inline=False)
-                embed.add_field(name="Status da Restauracao:", value=restore_status, inline=False)
-                
-                if self.bot.user and self.bot.user.display_avatar:
-                    embed.set_thumbnail(url=self.bot.user.display_avatar.url)
-                embed.set_footer(text=guild.name, icon_url=guild.icon.url if guild.icon else None)
+
                 try:
-                    await log_ch.send(embed=embed)
+                    await new_role.edit(position=role_data.get("position", 1))
                 except Exception:
                     pass
+
+                restore_status = "Cargo restaurado com sucesso a partir do backup"
+            except Exception as e:
+                restore_status = f"Falha ao restaurar: {str(e)}"
+
+        # Enviar Log
+        log_ch = await self._resolve_log_channel(guild, cfg)
+        if log_ch:
+            embed = _log_base_embed(
+                self.bot,
+                guild,
+                "Alerta: Cargo Deletado",
+                f"O cargo `{role.name}` foi deletado por {deleter.mention}.",
+            )
+            embed.add_field(name="Usuário:", value=f"{deleter.name} ({deleter.id})", inline=False)
+            embed.add_field(name="ID do Usuário:", value=str(deleter.id), inline=False)
+            embed.add_field(name="Ação Detectada:", value="Role Delete", inline=False)
+            embed.add_field(name="Autorizado:", value="Sim" if is_authorized else "Não", inline=False)
+            embed.add_field(name="Punição Aplicada:", value=punishment_performed, inline=False)
+            embed.add_field(name="Restauração do Backup:", value=restore_status, inline=False)
+            try:
+                await log_ch.send(embed=embed)
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------------------

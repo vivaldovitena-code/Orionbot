@@ -11,7 +11,6 @@ from bot.utils.panels import SectionConfigView, build_section_panel
 # ── Metadados do módulo ────────────────────────────────────
 MENU_INFO = {
     "name": "Aparencia",
-    "emoji": "🎨",
     "description": "Prefixo, embeds, avatar e nickname",
 }
 
