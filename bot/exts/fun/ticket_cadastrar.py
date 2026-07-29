@@ -115,5 +115,5 @@ async def build_panel(guild: discord.Guild, bot, config: dict):
     return _build_embed(guild, bot, config), ConfigView(bot, 0, "fun")
 
 
-def setup(bot) -> None:
+async def setup(bot) -> None:
     pass

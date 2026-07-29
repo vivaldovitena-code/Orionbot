@@ -10,12 +10,14 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bot.utils.bot_permissions import action_has_custom_grants, can_use_action
+
 # ---------------------------------------------------------------------------
 # Registro no menu
 # ---------------------------------------------------------------------------
 
 MENU_INFO = {
-    "name": "Desmute Automático",
+    "name": "Sistema de Mute",
     "description": "Desmuta automaticamente utilizadores após o fim da punição.",
 }
 
@@ -75,11 +77,23 @@ def _format_duration(seconds: int) -> str:
     return " ".join(parts) if parts else "0s"
 
 
-def _has_mod_perm(interaction: discord.Interaction, cfg: dict) -> bool:
-    """Admins sempre têm permissão. Outros precisam do cargo mod configurado."""
-    member: discord.Member = interaction.user  # type: ignore
-    if member.guild_permissions.administrator:
+def _has_mod_perm(bot: Any, member: discord.Member, guild_id: int, cfg: dict) -> bool:
+    """Admins sempre têm permissão. Outros precisam do cargo mod configurado.
+
+    Recebe `member` e `guild_id` diretamente (em vez de um discord.Interaction)
+    para poder ser reaproveitada tanto pelos slash commands quanto pelos
+    comandos por prefixo (commands.Context nao tem `.user`/`.guild_id`).
+    """
+    if member.guild_permissions.administrator or member.guild_permissions.manage_guild:
         return True
+    if action_has_custom_grants(bot, guild_id, "mute_unmute"):
+        return can_use_action(
+            bot,
+            guild_id,
+            member,
+            "mute_unmute",
+            default_permissions=("moderate_members",),
+        )
     mod_role_id = cfg.get("mod_role_id")
     if mod_role_id and any(r.id == mod_role_id for r in member.roles):
         return True
@@ -226,7 +240,7 @@ class _MuteLogView(discord.ui.View):
 
     def _mod_check(self, interaction: discord.Interaction) -> bool:
         cfg = _cfg(self.bot, interaction.guild_id)
-        return _has_mod_perm(interaction, cfg)
+        return _has_mod_perm(self.bot, interaction.user, interaction.guild_id, cfg)
 
     @discord.ui.button(label="Cancelar Mute", style=discord.ButtonStyle.danger, emoji="🔇")
     async def cancel_mute(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -792,14 +806,14 @@ class _ResetButton(discord.ui.Button):
         await interaction.message.edit(embed=embed, view=nv)
 
 # ---------------------------------------------------------------------------
-# Listener + Slash Commands Cog
+# Listener + Comandos Cog (slash e prefixo)
 # ---------------------------------------------------------------------------
 
 class DesmutekAutomaticoListener(commands.Cog):
     def __init__(self, bot: Any) -> None:
         self.bot = bot
 
-    # ── /mute ────────────────────────────────────────────────────────────
+    # ── /mute (slash) ───────────────────────────────────────────────────
 
     @app_commands.command(name="mute", description="Muta um membro por um determinado tempo.")
     @app_commands.describe(
@@ -822,7 +836,7 @@ class DesmutekAutomaticoListener(commands.Cog):
             await interaction.followup.send("O módulo de mute está desativado.", ephemeral=True)
             return
 
-        if not _has_mod_perm(interaction, cfg):
+        if not _has_mod_perm(self.bot, interaction.user, interaction.guild_id, cfg):
             await interaction.followup.send("Você não tem permissão para usar este comando.", ephemeral=True)
             return
 
@@ -914,7 +928,7 @@ class DesmutekAutomaticoListener(commands.Cog):
                 mute_role=None,
             )
 
-    # ── /unmute ──────────────────────────────────────────────────────────
+    # ── /unmute (slash) ─────────────────────────────────────────────────
 
     @app_commands.command(name="unmute", description="Remove o mute de um membro.")
     @app_commands.describe(
@@ -935,7 +949,7 @@ class DesmutekAutomaticoListener(commands.Cog):
             await interaction.followup.send("O módulo de mute está desativado.", ephemeral=True)
             return
 
-        if not _has_mod_perm(interaction, cfg):
+        if not _has_mod_perm(self.bot, interaction.user, interaction.guild_id, cfg):
             await interaction.followup.send("Você não tem permissão para usar este comando.", ephemeral=True)
             return
 
@@ -955,6 +969,173 @@ class DesmutekAutomaticoListener(commands.Cog):
         await interaction.followup.send(
             f"Mute de {membro.mention} removido. Motivo: {motivo}", ephemeral=False
         )
+
+    # ── !mute (prefixo) ─────────────────────────────────────────────────
+
+    @commands.command(
+        name="mute",
+        aliases=("silenciar",),
+        help="Muta um membro por um tempo determinado. Uso: !mute @membro <tempo> [motivo]",
+    )
+    @commands.guild_only()
+    async def mute_prefix(
+        self,
+        ctx: commands.Context,
+        membro: discord.Member,
+        tempo: str,
+        *,
+        motivo: str = "Sem motivo informado",
+    ) -> None:
+        cfg = _cfg(self.bot, ctx.guild.id)
+
+        if not cfg.get("enabled", False):
+            await ctx.send("O módulo de mute está desativado.")
+            return
+
+        if not _has_mod_perm(self.bot, ctx.author, ctx.guild.id, cfg):
+            await ctx.send("Você não tem permissão para usar este comando.")
+            return
+
+        immune_roles: list[int] = cfg.get("immune_roles", [])
+        if any(r.id in immune_roles for r in membro.roles):
+            await ctx.send(f"{membro.mention} possui um cargo imune ao mute.")
+            return
+
+        duration = _parse_duration(tempo)
+        if duration is None or duration <= 0:
+            await ctx.send("Duração inválida. Use formatos como `30s`, `10m`, `2h`, `1d`.")
+            return
+
+        mute_role_id = cfg.get("mute_role_id")
+        mute_role = ctx.guild.get_role(mute_role_id) if mute_role_id else None
+
+        # ── Modo 1: cargo de mute ────────────────────────────────────────
+        if mute_role:
+            if mute_role in membro.roles:
+                await ctx.send(f"{membro.mention} já está mutado.")
+                return
+
+            try:
+                await membro.add_roles(mute_role, reason=f"Mute por {ctx.author} | {motivo}")
+            except discord.HTTPException as e:
+                await ctx.send(f"Não foi possível mutar o membro: {e}")
+                return
+
+            dur_str = _format_duration(duration)
+            await ctx.send(f"{membro.mention} foi mutado por **{dur_str}**. Motivo: {motivo}")
+
+            await send_mute_log(
+                ctx.guild, self.bot,
+                muted_member=membro,
+                moderator=ctx.author,
+                duration_seconds=duration,
+                reason=motivo,
+                mute_role=mute_role,
+            )
+
+            mute_role_ref = mute_role
+
+            async def auto_unmute_role() -> None:
+                await asyncio.sleep(duration)
+                try:
+                    member_now = ctx.guild.get_member(membro.id)
+                    if member_now and mute_role_ref in member_now.roles:
+                        await member_now.remove_roles(mute_role_ref, reason="Tempo de mute expirado (Auto)")
+                except Exception:
+                    pass
+
+            asyncio.create_task(auto_unmute_role())
+
+        # ── Modo 2: timeout nativo ───────────────────────────────────────
+        else:
+            max_timeout = 28 * 24 * 3600
+            if duration > max_timeout:
+                await ctx.send("O timeout nativo do Discord tem limite máximo de **28 dias**.")
+                return
+
+            if membro.is_timed_out():
+                await ctx.send(f"{membro.mention} já está em timeout.")
+                return
+
+            until = discord.utils.utcnow() + datetime.timedelta(seconds=duration)
+            try:
+                await membro.timeout(until, reason=f"Mute por {ctx.author} | {motivo}")
+            except discord.HTTPException as e:
+                await ctx.send(f"Não foi possível aplicar o timeout: {e}")
+                return
+
+            dur_str = _format_duration(duration)
+            await ctx.send(f"{membro.mention} foi mutado por **{dur_str}**. Motivo: {motivo}")
+
+            await send_mute_log(
+                ctx.guild, self.bot,
+                muted_member=membro,
+                moderator=ctx.author,
+                duration_seconds=duration,
+                reason=motivo,
+                mute_role=None,
+            )
+
+    @mute_prefix.error
+    async def mute_prefix_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
+        if isinstance(error, commands.MemberNotFound):
+            await ctx.send("Membro não encontrado. Mencione o membro ou use o ID/nome corretamente.")
+        elif isinstance(error, commands.MissingRequiredArgument):
+            await ctx.send(
+                "Uso correto: `!mute @membro <tempo> [motivo]`\n"
+                "Exemplos de tempo: `2m`, `3h`, `2d`, `30s`."
+            )
+        else:
+            raise error
+
+    # ── !unmute (prefixo) ───────────────────────────────────────────────
+
+    @commands.command(
+        name="unmute",
+        aliases=("desmutar", "dessilenciar"),
+        help="Remove o mute de um membro. Uso: !unmute @membro [motivo]",
+    )
+    @commands.guild_only()
+    async def unmute_prefix(
+        self,
+        ctx: commands.Context,
+        membro: discord.Member,
+        *,
+        motivo: str = "Desmute manual",
+    ) -> None:
+        cfg = _cfg(self.bot, ctx.guild.id)
+
+        if not cfg.get("enabled", False):
+            await ctx.send("O módulo de mute está desativado.")
+            return
+
+        if not _has_mod_perm(self.bot, ctx.author, ctx.guild.id, cfg):
+            await ctx.send("Você não tem permissão para usar este comando.")
+            return
+
+        mute_role_id = cfg.get("mute_role_id")
+        mute_role = ctx.guild.get_role(mute_role_id) if mute_role_id else None
+
+        if not _is_muted(membro, mute_role):
+            await ctx.send(f"{membro.mention} não está mutado.")
+            return
+
+        try:
+            await _remove_mute(membro, f"Desmute por {ctx.author} | {motivo}", mute_role)
+        except discord.HTTPException as e:
+            await ctx.send(f"Não foi possível desmutar o membro: {e}")
+            return
+
+        await ctx.send(f"Mute de {membro.mention} removido. Motivo: {motivo}")
+
+    @unmute_prefix.error
+    async def unmute_prefix_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
+        if isinstance(error, commands.MemberNotFound):
+            await ctx.send("Membro não encontrado. Mencione o membro ou use o ID/nome corretamente.")
+        elif isinstance(error, commands.MissingRequiredArgument):
+            await ctx.send("Uso correto: `!unmute @membro [motivo]`")
+        else:
+            raise error
 
     # ── Listener: cargo de mute adicionado externamente ──────────────────
 

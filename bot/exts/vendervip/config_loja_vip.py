@@ -2480,7 +2480,7 @@ class ConfigView(SectionConfigView):
 # ---------------------------------------------------------------------------
 
 
-class LojaVipCog(commands.Cog):
+class LojaVipCog(commands.Cog, name="VenderVipLojaVipCog"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 

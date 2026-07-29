@@ -1,0 +1,710 @@
+"""
+config_embed_builder.py - Criador de Embeds (OrionBot)
+
+Funciona apenas via comando (sem menu principal no painel geral):
+  !embed <#canal>              -> inicia a criacao de uma embed nova
+  !embed editar <id_mensagem>  -> edita uma embed ja enviada pelo bot
+
+O comando "editar" so procura a mensagem no MESMO canal onde o comando foi
+executado (limitacao intencional para evitar varrer o servidor inteiro).
+
+O painel mostra a propria embed sendo construida como preview ao vivo — a
+mensagem e atualizada automaticamente sempre que titulo, descricao, cor,
+imagens, extras ou botoes sao alterados.
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Optional
+
+import discord
+from discord.components import Button as _RawButton
+from discord.ext import commands
+
+# ---------------------------------------------------------------------------
+# Registro no menu (nao usado como painel de configuracao, apenas metadados)
+# ---------------------------------------------------------------------------
+
+MENU_INFO = {
+    "name": "Criador de Embeds",
+    "description": "Cria e edita embeds personalizadas via comando, com preview ao vivo.",
+}
+
+_COR_PADRAO = 0x2F3136
+
+_NAMED_COLORS = {
+    "vermelho": 0xED4245, "red": 0xED4245,
+    "verde": 0x57F287, "green": 0x57F287,
+    "azul": 0x5865F2, "blue": 0x5865F2,
+    "amarelo": 0xFEE75C, "yellow": 0xFEE75C,
+    "roxo": 0xEB459E, "purple": 0xEB459E,
+    "branco": 0xFFFFFF, "white": 0xFFFFFF,
+    "preto": 0x23272A, "black": 0x23272A,
+    "laranja": 0xE67E22, "orange": 0xE67E22,
+    "cinza": 0x99AAB5, "gray": 0x99AAB5, "grey": 0x99AAB5,
+}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _parse_channel(guild: discord.Guild, text: str) -> Optional[discord.TextChannel]:
+    text = text.strip().lstrip("<#").rstrip(">")
+    try:
+        ch = guild.get_channel(int(text))
+        return ch if isinstance(ch, discord.TextChannel) else None
+    except (ValueError, AttributeError):
+        return None
+
+
+def _parse_color(text: str) -> int | None:
+    t = text.strip().lower().lstrip("#")
+    if t in _NAMED_COLORS:
+        return _NAMED_COLORS[t]
+    try:
+        if len(t) == 3:
+            t = "".join(ch * 2 for ch in t)
+        if len(t) == 6:
+            return int(t, 16)
+    except ValueError:
+        pass
+    return None
+
+
+async def _wait_for_text(bot: Any, interaction: discord.Interaction, timeout: int = 60) -> Optional[str]:
+    """Espera uma mensagem de texto do autor da interacao no mesmo canal.
+    Apaga a mensagem apos ler. Devolve None em caso de timeout (ja avisado)."""
+
+    def check(m: discord.Message) -> bool:
+        return m.author.id == interaction.user.id and m.channel.id == interaction.channel_id
+
+    try:
+        msg = await bot.wait_for("message", check=check, timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            await interaction.followup.send("Tempo esgotado. Nenhuma alteracao foi feita.", ephemeral=True)
+        except discord.HTTPException:
+            pass
+        return None
+
+    try:
+        await msg.delete()
+    except discord.HTTPException:
+        pass
+
+    return msg.content.strip()
+
+
+# ---------------------------------------------------------------------------
+# Estado da embed sendo construida
+# ---------------------------------------------------------------------------
+
+class EmbedSession:
+    def __init__(self, channel: discord.TextChannel, owner_id: int, editing_message_id: int | None = None) -> None:
+        self.channel = channel
+        self.owner_id = owner_id
+        self.editing_message_id = editing_message_id
+
+        self.title: str | None = None
+        self.description: str | None = None
+        self.color: int | None = None
+
+        self.thumbnail_url: str | None = None
+        self.image_url: str | None = None
+
+        self.footer_text: str | None = None
+        self.footer_icon: str | None = None
+        self.author_name: str | None = None
+        self.author_icon: str | None = None
+
+        self.buttons: list[dict[str, str | None]] = []  # {"label", "url", "emoji"}
+
+
+def _build_final_embed(session: EmbedSession) -> discord.Embed:
+    embed = discord.Embed(
+        title=session.title,
+        description=session.description,
+        color=session.color if session.color is not None else _COR_PADRAO,
+    )
+    if session.thumbnail_url:
+        embed.set_thumbnail(url=session.thumbnail_url)
+    if session.image_url:
+        embed.set_image(url=session.image_url)
+    if session.footer_text:
+        embed.set_footer(text=session.footer_text, icon_url=session.footer_icon)
+    if session.author_name:
+        embed.set_author(name=session.author_name, icon_url=session.author_icon)
+    return embed
+
+
+def _build_preview_embed(session: EmbedSession) -> discord.Embed:
+    embed = _build_final_embed(session)
+    if not (session.title or session.description or session.image_url or session.thumbnail_url):
+        embed.description = "*Nenhum conteudo definido ainda. Use o menu abaixo para configurar.*"
+    return embed
+
+
+def _build_button_view(session: EmbedSession) -> discord.ui.View | None:
+    if not session.buttons:
+        return None
+    view = discord.ui.View(timeout=None)
+    for btn in session.buttons:
+        view.add_item(
+            discord.ui.Button(label=btn["label"], url=btn["url"], style=discord.ButtonStyle.link)
+        )
+    return view
+
+
+def _embed_tem_conteudo(session: EmbedSession) -> bool:
+    return bool(session.title or session.description or session.image_url or session.thumbnail_url)
+
+
+# ---------------------------------------------------------------------------
+# View principal do painel (select + Enviar/Visualizar/Cancelar)
+# ---------------------------------------------------------------------------
+
+class EmbedMainView(discord.ui.View):
+    def __init__(self, bot: Any, session: EmbedSession) -> None:
+        super().__init__(timeout=600)
+        self.bot = bot
+        self.session = session
+        self.panel_message: discord.Message | None = None
+        self._montar_menu_principal()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.session.owner_id:
+            await interaction.response.send_message(
+                "Voce nao pode interagir com este painel.", ephemeral=True
+            )
+            return False
+        return True
+
+    # ── Montagem de menus ──────────────────────────────────────────
+
+    def _montar_menu_principal(self) -> None:
+        self.clear_items()
+        select = discord.ui.Select(
+            placeholder="Selecione o que deseja configurar",
+            options=[
+                discord.SelectOption(label="Configurar Embed", value="embed", description="Titulo, descricao, cor, etc."),
+                discord.SelectOption(label="Configurar Imagens", value="imagens", description="Thumbnail e imagem principal"),
+                discord.SelectOption(label="Configurar Extras", value="extras", description="Footer, author, etc."),
+                discord.SelectOption(label="Gerenciar Botoes", value="botoes", description="Adicionar, editar ou remover botoes"),
+                discord.SelectOption(label="Enviar Embed", value="enviar", description="Finalizar e enviar a embed"),
+            ],
+            row=0,
+        )
+        select.callback = self._on_main_select
+        self.add_item(select)
+        self._add_action_buttons()
+
+    def _voltar_ao_menu_principal(self) -> None:
+        self._montar_menu_principal()
+
+    def _add_action_buttons(self) -> None:
+        enviar_btn = discord.ui.Button(label="Enviar Embed", style=discord.ButtonStyle.success, row=1)
+        enviar_btn.callback = self._on_enviar_click
+        self.add_item(enviar_btn)
+
+        visualizar_btn = discord.ui.Button(label="Visualizar", style=discord.ButtonStyle.secondary, row=1)
+        visualizar_btn.callback = self._on_visualizar_click
+        self.add_item(visualizar_btn)
+
+        cancelar_btn = discord.ui.Button(label="Cancelar", style=discord.ButtonStyle.danger, row=1)
+        cancelar_btn.callback = self._on_cancelar_click
+        self.add_item(cancelar_btn)
+
+    # ── Callbacks do menu principal ────────────────────────────────
+
+    async def _on_main_select(self, interaction: discord.Interaction) -> None:
+        value = interaction.data["values"][0]  # type: ignore[index]
+        if value == "enviar":
+            await self._finalizar(interaction)
+            return
+
+        submenu_map = {
+            "embed": _EmbedConteudoSelect,
+            "imagens": _EmbedImagensSelect,
+            "extras": _EmbedExtrasSelect,
+            "botoes": _EmbedBotoesSelect,
+        }
+        self.clear_items()
+        self.add_item(submenu_map[value](self))
+        self._add_action_buttons()
+        await interaction.response.edit_message(view=self)
+
+    async def _on_enviar_click(self, interaction: discord.Interaction) -> None:
+        await self._finalizar(interaction)
+
+    async def _on_visualizar_click(self, interaction: discord.Interaction) -> None:
+        preview = _build_preview_embed(self.session)
+        await interaction.response.send_message(embed=preview, ephemeral=True)
+
+    async def _on_cancelar_click(self, interaction: discord.Interaction) -> None:
+        for item in self.children:
+            item.disabled = True
+        try:
+            await interaction.response.edit_message(
+                content="❌ Criacao de embed cancelada.", embed=None, view=self
+            )
+        except discord.HTTPException:
+            pass
+        self.stop()
+
+    # ── Preview e finalizacao ───────────────────────────────────────
+
+    async def _refresh_preview(self) -> None:
+        embed = _build_preview_embed(self.session)
+        if self.panel_message:
+            try:
+                await self.panel_message.edit(embed=embed, view=self)
+            except discord.HTTPException:
+                pass
+
+    async def _finalizar(self, interaction: discord.Interaction) -> None:
+        session = self.session
+
+        if not _embed_tem_conteudo(session):
+            await interaction.response.send_message(
+                "A embed precisa ter pelo menos titulo, descricao ou uma imagem definida antes de enviar.",
+                ephemeral=True,
+            )
+            return
+
+        final_embed = _build_final_embed(session)
+        final_view = _build_button_view(session)
+
+        await interaction.response.defer()
+
+        try:
+            if session.editing_message_id:
+                target_msg = await session.channel.fetch_message(session.editing_message_id)
+                await target_msg.edit(embed=final_embed, view=final_view)
+                acao_txt = "atualizada"
+            else:
+                await session.channel.send(embed=final_embed, view=final_view)
+                acao_txt = "enviada"
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"Nao foi possivel enviar a embed: {exc}", ephemeral=True)
+            return
+
+        for item in self.children:
+            item.disabled = True
+        if self.panel_message:
+            try:
+                await self.panel_message.edit(
+                    content=f"✅ Embed {acao_txt} com sucesso em {session.channel.mention}.",
+                    embed=None,
+                    view=self,
+                )
+            except discord.HTTPException:
+                pass
+        self.stop()
+
+
+# ---------------------------------------------------------------------------
+# Submenu: Configurar Embed (Titulo / Descricao / Cor)
+# ---------------------------------------------------------------------------
+
+class _EmbedConteudoSelect(discord.ui.Select):
+    def __init__(self, parent: EmbedMainView) -> None:
+        self.parent_view = parent
+        super().__init__(
+            placeholder="Configurar conteudo da embed",
+            options=[
+                discord.SelectOption(label="Definir Titulo", value="titulo"),
+                discord.SelectOption(label="Definir Descricao", value="descricao"),
+                discord.SelectOption(label="Definir Cor", value="cor"),
+                discord.SelectOption(label="Voltar", value="voltar", emoji="◀️"),
+            ],
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        value = self.values[0]
+        if value == "voltar":
+            self.parent_view._voltar_ao_menu_principal()
+            await interaction.response.edit_message(view=self.parent_view)
+            return
+
+        prompts = {
+            "titulo": "Envie no chat o **titulo** da embed (max. 256 caracteres). Envie `cancelar` para abortar.",
+            "descricao": "Envie no chat a **descricao** da embed (max. 4000 caracteres). Envie `cancelar` para abortar.",
+            "cor": (
+                "Envie no chat a **cor** da embed. Pode ser um HEX (`#5865F2` ou `5865F2`) ou um "
+                "nome conhecido (`azul`, `vermelho`, `verde`, `amarelo`, `roxo`, `branco`, `preto`, "
+                "`laranja`, `cinza`). Envie `cancelar` para abortar."
+            ),
+        }
+        await interaction.response.send_message(prompts[value], ephemeral=True)
+
+        texto = await _wait_for_text(self.parent_view.bot, interaction)
+        if texto is None:
+            return
+        if texto.lower() == "cancelar":
+            await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+            return
+
+        session = self.parent_view.session
+        if value == "titulo":
+            session.title = texto[:256]
+        elif value == "descricao":
+            session.description = texto[:4000]
+        elif value == "cor":
+            cor = _parse_color(texto)
+            if cor is None:
+                await interaction.followup.send(
+                    "Cor invalida. Use um HEX (#RRGGBB) ou um nome de cor conhecido.", ephemeral=True
+                )
+                return
+            session.color = cor
+
+        await interaction.followup.send("Atualizado com sucesso!", ephemeral=True)
+        await self.parent_view._refresh_preview()
+
+
+# ---------------------------------------------------------------------------
+# Submenu: Configurar Imagens (Thumbnail / Imagem Principal)
+# ---------------------------------------------------------------------------
+
+class _EmbedImagensSelect(discord.ui.Select):
+    def __init__(self, parent: EmbedMainView) -> None:
+        self.parent_view = parent
+        super().__init__(
+            placeholder="Configurar imagens",
+            options=[
+                discord.SelectOption(label="Definir Thumbnail", value="thumb"),
+                discord.SelectOption(label="Definir Imagem Principal", value="imagem"),
+                discord.SelectOption(label="Remover Thumbnail", value="rem_thumb"),
+                discord.SelectOption(label="Remover Imagem", value="rem_imagem"),
+                discord.SelectOption(label="Voltar", value="voltar", emoji="◀️"),
+            ],
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        value = self.values[0]
+        session = self.parent_view.session
+
+        if value == "voltar":
+            self.parent_view._voltar_ao_menu_principal()
+            await interaction.response.edit_message(view=self.parent_view)
+            return
+
+        if value == "rem_thumb":
+            session.thumbnail_url = None
+            await interaction.response.send_message("Thumbnail removida.", ephemeral=True)
+            await self.parent_view._refresh_preview()
+            return
+
+        if value == "rem_imagem":
+            session.image_url = None
+            await interaction.response.send_message("Imagem principal removida.", ephemeral=True)
+            await self.parent_view._refresh_preview()
+            return
+
+        campo = "thumbnail" if value == "thumb" else "imagem principal"
+        await interaction.response.send_message(
+            f"Envie no chat o **link direto** da {campo} (precisa comecar com http:// ou https://). "
+            "Envie `cancelar` para abortar.",
+            ephemeral=True,
+        )
+        texto = await _wait_for_text(self.parent_view.bot, interaction)
+        if texto is None:
+            return
+        if texto.lower() == "cancelar":
+            await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+            return
+        if not texto.startswith(("http://", "https://")):
+            await interaction.followup.send("Link invalido. Precisa comecar com http:// ou https://.", ephemeral=True)
+            return
+
+        if value == "thumb":
+            session.thumbnail_url = texto
+        else:
+            session.image_url = texto
+
+        await interaction.followup.send("Atualizado com sucesso!", ephemeral=True)
+        await self.parent_view._refresh_preview()
+
+
+# ---------------------------------------------------------------------------
+# Submenu: Configurar Extras (Footer / Author)
+# ---------------------------------------------------------------------------
+
+class _EmbedExtrasSelect(discord.ui.Select):
+    def __init__(self, parent: EmbedMainView) -> None:
+        self.parent_view = parent
+        super().__init__(
+            placeholder="Configurar extras da embed",
+            options=[
+                discord.SelectOption(label="Definir Footer", value="footer"),
+                discord.SelectOption(label="Definir Author", value="author"),
+                discord.SelectOption(label="Remover Footer", value="rem_footer"),
+                discord.SelectOption(label="Remover Author", value="rem_author"),
+                discord.SelectOption(label="Voltar", value="voltar", emoji="◀️"),
+            ],
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        value = self.values[0]
+        session = self.parent_view.session
+
+        if value == "voltar":
+            self.parent_view._voltar_ao_menu_principal()
+            await interaction.response.edit_message(view=self.parent_view)
+            return
+
+        if value == "rem_footer":
+            session.footer_text = None
+            session.footer_icon = None
+            await interaction.response.send_message("Footer removido.", ephemeral=True)
+            await self.parent_view._refresh_preview()
+            return
+
+        if value == "rem_author":
+            session.author_name = None
+            session.author_icon = None
+            await interaction.response.send_message("Author removido.", ephemeral=True)
+            await self.parent_view._refresh_preview()
+            return
+
+        campo = "footer" if value == "footer" else "author"
+        await interaction.response.send_message(
+            f"Envie no chat o texto do **{campo}**. Se quiser adicionar um icone, coloque o link "
+            f"logo apos um `|` (ex: `Meu Texto | https://exemplo.com/icone.png`). "
+            "Envie `cancelar` para abortar.",
+            ephemeral=True,
+        )
+        texto = await _wait_for_text(self.parent_view.bot, interaction)
+        if texto is None:
+            return
+        if texto.lower() == "cancelar":
+            await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+            return
+
+        if "|" in texto:
+            nome, icone = texto.split("|", 1)
+            nome = nome.strip()
+            icone = icone.strip()
+            if not icone.startswith(("http://", "https://")):
+                icone = None
+        else:
+            nome = texto.strip()
+            icone = None
+
+        if value == "footer":
+            session.footer_text = nome[:2048]
+            session.footer_icon = icone
+        else:
+            session.author_name = nome[:256]
+            session.author_icon = icone
+
+        await interaction.followup.send("Atualizado com sucesso!", ephemeral=True)
+        await self.parent_view._refresh_preview()
+
+
+# ---------------------------------------------------------------------------
+# Submenu: Gerenciar Botoes (link buttons)
+# ---------------------------------------------------------------------------
+
+class _EmbedBotoesSelect(discord.ui.Select):
+    def __init__(self, parent: EmbedMainView) -> None:
+        self.parent_view = parent
+        super().__init__(
+            placeholder="Gerenciar botoes",
+            options=[
+                discord.SelectOption(label="Adicionar Botao", value="add"),
+                discord.SelectOption(label="Remover Botao", value="rem"),
+                discord.SelectOption(label="Ver Botoes", value="ver"),
+                discord.SelectOption(label="Voltar", value="voltar", emoji="◀️"),
+            ],
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        value = self.values[0]
+        session = self.parent_view.session
+
+        if value == "voltar":
+            self.parent_view._voltar_ao_menu_principal()
+            await interaction.response.edit_message(view=self.parent_view)
+            return
+
+        if value == "ver":
+            if not session.buttons:
+                await interaction.response.send_message("Nenhum botao adicionado ainda.", ephemeral=True)
+                return
+            lista = "\n".join(f"{i + 1}. {b['label']} -> {b['url']}" for i, b in enumerate(session.buttons))
+            await interaction.response.send_message(f"**Botoes atuais:**\n{lista}", ephemeral=True)
+            return
+
+        if value == "add":
+            if len(session.buttons) >= 25:
+                await interaction.response.send_message("Limite de 25 botoes atingido.", ephemeral=True)
+                return
+
+            await interaction.response.send_message(
+                "Envie no chat o **texto do botao** (max. 80 caracteres). Envie `cancelar` para abortar.",
+                ephemeral=True,
+            )
+            label = await _wait_for_text(self.parent_view.bot, interaction)
+            if label is None:
+                return
+            if label.lower() == "cancelar":
+                await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+                return
+
+            await interaction.followup.send(
+                "Agora envie o **link** do botao (precisa comecar com http:// ou https://).",
+                ephemeral=True,
+            )
+            url = await _wait_for_text(self.parent_view.bot, interaction)
+            if url is None:
+                return
+            if url.lower() == "cancelar":
+                await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+                return
+            if not url.startswith(("http://", "https://")):
+                await interaction.followup.send("Link invalido. Precisa comecar com http:// ou https://.", ephemeral=True)
+                return
+
+            session.buttons.append({"label": label[:80], "url": url, "emoji": None})
+            await interaction.followup.send("Botao adicionado com sucesso!", ephemeral=True)
+            await self.parent_view._refresh_preview()
+            return
+
+        if value == "rem":
+            if not session.buttons:
+                await interaction.response.send_message("Nenhum botao para remover.", ephemeral=True)
+                return
+
+            lista = "\n".join(f"{i + 1}. {b['label']}" for i, b in enumerate(session.buttons))
+            await interaction.response.send_message(
+                f"Envie o **numero** do botao que deseja remover:\n{lista}", ephemeral=True
+            )
+            texto = await _wait_for_text(self.parent_view.bot, interaction)
+            if texto is None:
+                return
+            if not texto.isdigit() or not (1 <= int(texto) <= len(session.buttons)):
+                await interaction.followup.send("Numero invalido.", ephemeral=True)
+                return
+
+            removido = session.buttons.pop(int(texto) - 1)
+            await interaction.followup.send(f"Botao **{removido['label']}** removido.", ephemeral=True)
+            await self.parent_view._refresh_preview()
+
+
+# ---------------------------------------------------------------------------
+# Cog — comando de entrada
+# ---------------------------------------------------------------------------
+
+class EmbedBuilderCog(commands.Cog):
+    def __init__(self, bot: Any) -> None:
+        self.bot = bot
+
+    async def _usage(self, ctx: commands.Context) -> None:
+        prefix = ctx.prefix or "!"
+        texto = (
+            f"{ctx.author.mention}, por favor execute o comando da maneira correta\n\n"
+            f"`{prefix}embed <#canal>` - Criar nova embed\n"
+            f"`{prefix}embed editar <id_da_mensagem>` - Editar embed existente"
+        )
+        await ctx.send(texto)
+
+    def _tem_permissao(self, member: discord.Member) -> bool:
+        return member.guild_permissions.administrator or member.guild_permissions.manage_messages
+
+    @commands.command(name="embed")
+    async def embed_cmd(
+        self,
+        ctx: commands.Context,
+        acao: str | None = None,
+        alvo: str | None = None,
+    ) -> None:
+        if ctx.guild is None:
+            await ctx.send("Este comando so pode ser usado num servidor.")
+            return
+
+        if not self._tem_permissao(ctx.author):
+            await ctx.send(f"{ctx.author.mention}, voce nao tem permissao para usar este comando.")
+            return
+
+        if acao is None:
+            await self._usage(ctx)
+            return
+
+        if acao.lower() == "editar":
+            if alvo is None or not alvo.isdigit():
+                await self._usage(ctx)
+                return
+            await self._iniciar_edicao(ctx, int(alvo))
+            return
+
+        channel = _parse_channel(ctx.guild, acao)
+        if channel is None:
+            await self._usage(ctx)
+            return
+
+        session = EmbedSession(channel, ctx.author.id)
+        await self._abrir_painel(ctx, session)
+
+    async def _iniciar_edicao(self, ctx: commands.Context, message_id: int) -> None:
+        # Limitacao intencional: so procura no canal onde o comando foi
+        # executado. Rode "!embed editar <id>" no mesmo canal da mensagem.
+        try:
+            message = await ctx.channel.fetch_message(message_id)
+        except discord.NotFound:
+            await ctx.send(f"{ctx.author.mention}, mensagem nao encontrada neste canal.")
+            return
+        except discord.HTTPException:
+            await ctx.send(f"{ctx.author.mention}, nao foi possivel buscar essa mensagem.")
+            return
+
+        if message.author.id != self.bot.user.id or not message.embeds:
+            await ctx.send(f"{ctx.author.mention}, essa mensagem nao e uma embed criada por mim.")
+            return
+
+        original = message.embeds[0]
+        session = EmbedSession(message.channel, ctx.author.id, editing_message_id=message.id)
+        session.title = original.title
+        session.description = original.description
+        session.color = original.colour.value if original.colour else None
+        session.thumbnail_url = original.thumbnail.url if original.thumbnail else None
+        session.image_url = original.image.url if original.image else None
+        if original.footer:
+            session.footer_text = original.footer.text
+            session.footer_icon = original.footer.icon_url
+        if original.author:
+            session.author_name = original.author.name
+            session.author_icon = original.author.icon_url
+
+        if message.components:
+            for row in message.components:
+                for comp in getattr(row, "children", []):
+                    if isinstance(comp, _RawButton) and comp.url:
+                        session.buttons.append({
+                            "label": comp.label or "Link",
+                            "url": comp.url,
+                            "emoji": str(comp.emoji) if comp.emoji else None,
+                        })
+
+        await self._abrir_painel(ctx, session)
+
+    async def _abrir_painel(self, ctx: commands.Context, session: EmbedSession) -> None:
+        embed = _build_preview_embed(session)
+        view = EmbedMainView(self.bot, session)
+
+        if session.editing_message_id:
+            header = f"**Editando embed em: {session.channel.mention}** (ID: `{session.editing_message_id}`)"
+        else:
+            header = f"**Criando embed para: {session.channel.mention}**"
+
+        msg = await ctx.send(content=header, embed=embed, view=view)
+        view.panel_message = msg
+
+
+async def setup(bot: Any) -> None:
+    await bot.add_cog(EmbedBuilderCog(bot))

@@ -515,18 +515,27 @@ class BloqueioComandosCog(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._previous_interaction_check = None
+        self._installed_interaction_check = None
 
     async def cog_load(self) -> None:
-        self.bot.tree.check(self._global_check)
+        previous_check = self.bot.tree.interaction_check
+
+        async def interaction_check(interaction: discord.Interaction) -> bool:
+            if not await previous_check(interaction):
+                return False
+            return await self._global_check(interaction)
+
+        self._previous_interaction_check = previous_check
+        self._installed_interaction_check = interaction_check
+        self.bot.tree.interaction_check = interaction_check  # type: ignore[method-assign]
 
     def cog_unload(self) -> None:
-        try:
-            self.bot.tree.remove_check(self._global_check)
-        except Exception:
-            try:
-                self.bot.tree._checks.remove(self._global_check)  # type: ignore[attr-defined]
-            except Exception:
-                pass
+        if (
+            self._previous_interaction_check is not None
+            and self.bot.tree.interaction_check is self._installed_interaction_check
+        ):
+            self.bot.tree.interaction_check = self._previous_interaction_check  # type: ignore[method-assign]
 
     async def _global_check(self, interaction: discord.Interaction) -> bool:
         guild = interaction.guild

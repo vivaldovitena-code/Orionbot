@@ -1,801 +1,1916 @@
 from __future__ import annotations
+
+import asyncio
 import copy
 import json
 import logging
-import asyncio
-import aiohttp
-import uuid
-import socket
+import random
 import struct
-from datetime import datetime
+import threading
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+import aiohttp
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
+
+try:
+    import websocket
+except ModuleNotFoundError:  # pragma: no cover - depende do ambiente
+    websocket = None
+
 from bot.utils.panels import SectionConfigView, build_section_panel
 
 log = logging.getLogger(__name__)
 
-# Tenta importar PyNaCl para criptografia de voz do Discord
-try:
-    import nacl.secret
-    HAS_NACD = True
-except ImportError:
-    HAS_NACD = False
 
-# ---------------------------------------------------------------------------
-# Metadados & Configuração Padrão
-# ---------------------------------------------------------------------------
-MENU_INFO = {"name": "Farm Call", "description": "Sistema de farm call 24/7 multiusuário."}
-SECTION = "Farm"
-TITLE = "Farm Call 24/7"
-DESCRIPTION = "Configure o painel onde os usuários poderão conectar suas contas em canais de voz."
+MENU_INFO = {"name": "Farm call", "description": "Painel visual do sistema de farm call."}
+
+SECTION     = "FarmCall"
+TITLE       = "Farm call"
+DESCRIPTION = "Configure o painel de farm call (somente interface)."
 
 DEFAULTS: dict = {
-    "enabled": False,
-    "staff_role_ids": [],
-    "clone_channel_id": None,
-    "log_channel_id": None,
+    "enabled":             False,
+    "staff_role_ids":      [],
+    "farmcall_channel_id": None,
+    "log_channel_id":      None,
+    "server_lock_enabled": False,
     "embed_cfg": {
-        "title": "Farm Call 24/7",
-        "description": "Mantenha suas contas conectadas em canais de voz 24/7.\n\nSelecione uma opção abaixo para gerenciar suas sessões.",
-        "image_url": "",
+        "title":            "Farm call",
+        "description":      "Deixe contas em call 24/7 (interface de demonstração).",
+        "image_url":        "",
         "corner_image_url": "",
-        "color": 0xE6007A,
+        "color":            0xE6007A,
     },
+    "accounts": {},
     "sessions": {},
 }
 
-_DROPDOWN_OPTIONS = [
-    ("Adicionar Nova Conta", "Cadastre uma nova conta para usar no FarmCall", "➕", "add_session"),
-    ("Minhas Contas", "Gerencie, inicie ou pare suas contas configuradas", "👤", "my_sessions"),
-    ("Painel Admin", "Apenas Staff. Gerencie todas as contas do servidor", "🛡️", "admin_panel"),
+_MENU_OPTIONS = [
+    ("Configurar conta", "Adiciona sua conta que quer farmar",       "configurar_conta"),
+    ("Iniciar FarmCall",  "Seleciona servidor e canal de voz",       "iniciar_farmcall"),
+    ("Parar FarmCall",    "Encerra a sessão de farmcall atual",      "parar_farmcall"),
+    ("Ver Status",        "Mostra o estado da sua sessão atual",     "ver_status"),
 ]
 
-# ---------------------------------------------------------------------------
-# Workers e Lógica Completa de Voz (Gateway Principal + Voice Gateway + UDP RTP)
-# ---------------------------------------------------------------------------
-class FarmWorker:
-    """Gerencia a conexão completa (Gateway + Voice WS + UDP Socket Keep-Alive 24/7)."""
+_STATUS_ICONS = {
+    "Conectada":    "🟢",
+    "Desconectada": "⚪",
+    "Reconectando": "🟡",
+    "Erro":         "🔴",
+}
 
-    def __init__(self, bot, guild_id, session_id, session_data):
-        self.bot = bot
-        self.cfg_guild_id = guild_id
-        self.session_id = str(session_id)
-        self.owner_id = str(session_data.get("owner_id"))
-        self.token = session_data.get("token")
-        self.target_guild = str(session_data.get("target_guild")) if session_data.get("target_guild") else None
-        self.target_channel = str(session_data.get("target_channel")) if session_data.get("target_channel") else None
-        self.mute = session_data.get("mute", True)
-        self.session_name = session_data.get("name", "Desconhecida")
-        
-        self.status = "Iniciando..."
-        self.task = None
-        self._stop = False
-        self.user_id = None
-        
-        # Dados de Voz
-        self.voice_endpoint = None
-        self.voice_token = None
-        self.voice_session_id = None
 
-    def _update_db_status(self, text: str):
-        cfg = _cfg(self.bot, self.cfg_guild_id)
-        if self.session_id in cfg["sessions"]:
-            now = datetime.utcnow().strftime("%d/%m/%Y %H:%M:%S")
-            cfg["sessions"][self.session_id]["status"] = text
-            cfg["sessions"][self.session_id]["last_updated"] = now
-            
-            history = cfg["sessions"][self.session_id].setdefault("history", [])
-            history.append(f"[{now}] {text}")
-            if len(history) > 10:
-                history.pop(0)
-                
-            _save(self.bot)
+def _iter_auth_header_values(token: str) -> list[str]:
+    """Gera valores possíveis de cabeçalho de autorização para tokens de usuário e bot."""
+    token = (token or "").strip()
+    if not token:
+        return []
+    if token.startswith("Bot "):
+        return [token]
+    return [token, f"Bot {token}"]
 
-    async def _send_log(self, text: str):
-        self._update_db_status(text)
-        cfg = _cfg(self.bot, self.cfg_guild_id)
-        log_ch_id = cfg.get("log_channel_id")
-        if not log_ch_id: return
-        
-        guild = self.bot.get_guild(self.cfg_guild_id)
-        if guild:
-            ch = guild.get_channel(log_ch_id)
-            if ch and isinstance(ch, discord.TextChannel):
-                embed = discord.Embed(title=f"Log de FarmCall - {self.session_name}", description=text, color=0x2B2D31)
-                embed.set_footer(text=f"Dono: {self.owner_id} | Sessão: {self.session_id}")
-                try: await ch.send(embed=embed)
-                except: pass
 
-    async def run(self):
-        """Loop principal mantendo a sessão ativa 24/7."""
-        await self._send_log(f"🟢 **Iniciando Worker**\nCanal Alvo: `{self.target_channel}`")
-        
-        while not self._stop:
-            voice_task = None
+# ===========================================================================
+# CACHE DE DADOS DO USUÁRIO
+# ===========================================================================
+
+_user_guilds_cache: dict[str, dict] = {}
+_user_voice_channels_cache: dict[str, list] = {}
+_token_cache: dict[str, str] = {}
+
+
+# ===========================================================================
+# SELF-BOT VIA WEBSOCKET PURO (SEM discord.py-self)
+# ===========================================================================
+
+# Controle de múltiplas contas — impede duplicatas
+active_farms: dict[str, "FarmCallConnection"] = {}
+active_farms_lock = asyncio.Lock()
+
+
+class DiscordGatewayClient:
+    """Cliente WebSocket puro para Gateway do Discord (self-bot).
+
+    Usa websockets diretamente sem dependência de discord.py-self.
+    Simula um navegador Chrome comum.
+    """
+
+    GATEWAY_URL = "wss://gateway.discord.gg/?v=9&encoding=json"
+    API_BASE = "https://discord.com/api/v9"
+
+    # User-Agent de Chrome Windows (aparência de navegador normal)
+    HEADERS = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+        "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Referer": "https://discord.com/",
+        "Origin": "https://discord.com",
+        "Connection": "keep-alive",
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-origin",
+        "X-Discord-Locale": "pt-BR",
+        "X-Discord-Timezone": "America/Sao_Paulo",
+    }
+
+    def __init__(self, token: str):
+        self.token = token
+        self.ws: Optional[Any] = None
+        self.session: Optional[aiohttp.ClientSession] = None
+        self._heartbeat_interval: float = 0.0
+        self._heartbeat_thread: Optional[threading.Thread] = None
+        self._receive_thread: Optional[threading.Thread] = None
+        self._sequence: Optional[int] = None
+        self._session_id: Optional[str] = None
+        self._connected = False
+        self._self_user_id: Optional[str] = None
+        self._target_guild_id: Optional[str] = None
+        self._target_channel_id: Optional[str] = None
+        self._target_mute: bool = False
+        self._target_deaf: bool = False
+        self._rejoin_timer: Optional[threading.Timer] = None
+        self._rejoin_pending = False
+        self._error: Optional[str] = None
+        self._guilds: list[dict] = []
+        self._user = None
+        self._ready_event = asyncio.Event()
+        self._shutdown = False
+
+    def _build_auth_payload(self) -> dict:
+        """Monta o payload de autenticação (op: 2) simulando navegador Chrome."""
+        return {
+            "op": 2,
+            "d": {
+                "token": self.token,
+                "capabilities": 30717,
+                "properties": {
+                    "os": "Windows",
+                    "browser": "Chrome",
+                    "device": "",
+                    "system_locale": "pt-BR",
+                    "browser_user_agent": self.HEADERS["User-Agent"],
+                    "browser_version": "126.0.0.0",
+                    "os_version": "10",
+                    "referrer": "",
+                    "referring_domain": "",
+                    "referrer_current": "",
+                    "referring_domain_current": "",
+                    "release_channel": "stable",
+                    "client_build_number": 999999,
+                    "client_event_source": None,
+                    "design_id": 0,
+                },
+                "presence": {
+                    "status": "online",
+                    "since": 0,
+                    "activities": [],
+                    "afk": False,
+                },
+                "compress": False,
+                "client_state": {
+                    "guild_versions": {},
+                    "highest_last_message_id": "0",
+                    "read_state_version": 0,
+                    "user_guild_settings_version": -1,
+                    "user_settings_version": -1,
+                    "private_channels_version": "0",
+                    "api_code_version": 0,
+                },
+            },
+        }
+
+    def _build_voice_payload(self, guild_id: str, channel_id: str, mute: bool, deaf: bool) -> dict:
+        """Monta o payload para entrar em canal de voz (op: 4)."""
+        return {
+            "op": 4,
+            "d": {
+                "guild_id": str(guild_id) if guild_id else None,
+                "channel_id": str(channel_id) if channel_id else None,
+                "self_mute": mute,
+                "self_deaf": deaf,
+                "self_video": False,
+                "flags": 2,
+            },
+        }
+
+    def _build_heartbeat_payload(self) -> dict:
+        """Monta o payload de heartbeat (op: 1)."""
+        return {
+            "op": 1,
+            "d": self._sequence,
+        }
+
+    def _clear_rejoin_timer(self) -> None:
+        """Cancela qualquer reentrada automática pendente."""
+        if self._rejoin_timer is not None:
+            self._rejoin_timer.cancel()
+            self._rejoin_timer = None
+        self._rejoin_pending = False
+
+    def _schedule_rejoin(self, guild_id: str, channel_id: str, mute: bool, deaf: bool) -> None:
+        """Agenda a volta automática para a call após 1 minuto, se ainda não houver parada explícita."""
+        if self._shutdown or not self._connected or self._rejoin_pending or not self.ws:
+            return
+        self._rejoin_pending = True
+        self._rejoin_timer = threading.Timer(
+            60.0,
+            self._rejoin_to_call,
+            args=(guild_id, channel_id, mute, deaf),
+        )
+        self._rejoin_timer.daemon = True
+        self._rejoin_timer.start()
+        log.info("[FarmCall] Reentrada agendada em 60s para %s/%s", guild_id, channel_id)
+
+    def _rejoin_to_call(self, guild_id: str, channel_id: str, mute: bool, deaf: bool) -> None:
+        """Reenvia o payload de voz para voltar à call após remoção."""
+        if self._shutdown or self.ws is None:
+            self._rejoin_pending = False
+            return
+        self._rejoin_pending = False
+        self._rejoin_timer = None
+        self._send_json(self._build_voice_payload(guild_id, channel_id, mute, deaf))
+        log.info("[FarmCall] Reentrei na call %s/%s após remoção", guild_id, channel_id)
+
+    def _send_json(self, payload: dict) -> None:
+        """Envia JSON pelo WebSocket."""
+        if self.ws is None:
+            return
+        try:
+            self.ws.send(json.dumps(payload))
+        except Exception as e:
+            self._error = str(e)
+            log.warning("[FarmCall] Falha ao enviar payload: %s", e)
+
+    def _heartbeat_loop(self) -> None:
+        """Loop de heartbeat que mantém a conexão ativa."""
+        if not self._heartbeat_interval:
+            return
+
+        jitter = random.random()
+        time.sleep(self._heartbeat_interval * jitter / 1000.0)
+
+        while not self._shutdown and self.ws is not None:
             try:
-                self.status = "Conectando ao Gateway principal..."
-                async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect("wss://gateway.discord.gg/?v=10&encoding=json") as ws:
-                        
-                        hello_msg = await ws.receive_json()
-                        interval = hello_msg['d']['heartbeat_interval'] / 1000.0
-                        
-                        identify = {
-                            "op": 2,
-                            "d": {
-                                "token": self.token,
-                                "capabilities": 16381,
-                                "properties": {
-                                    "os": "Windows",
-                                    "browser": "Chrome",
-                                    "device": ""
-                                }
-                            }
-                        }
-                        await ws.send_json(identify)
-                        
-                        async def heartbeater():
-                            while not ws.closed and not self._stop:
-                                await asyncio.sleep(interval)
-                                try: await ws.send_json({"op": 1, "d": None})
-                                except: break
-
-                        hb_task = asyncio.create_task(heartbeater())
-                        
-                        # Sub-rotina para gerenciar o Voice WebSocket + UDP Socket Keep-Alive
-                        async def manage_voice_connection():
-                            while not self._stop:
-                                if self.voice_endpoint and self.voice_token and self.voice_session_id and self.user_id:
-                                    sock = None
-                                    try:
-                                        clean_endpoint = self.voice_endpoint.replace("wss://", "").split(":")[0]
-                                        v_url = f"wss://{clean_endpoint}/?v=8"
-                                        
-                                        self.status = "Conectando ao Voice Gateway..."
-                                        async with aiohttp.ClientSession() as v_session:
-                                            async with v_session.ws_connect(v_url) as v_ws:
-                                                v_hello = await v_ws.receive_json()
-                                                v_interval = v_hello['d']['heartbeat_interval'] / 1000.0
-                                                
-                                                # Voice Identify
-                                                await v_ws.send_json({
-                                                    "op": 0,
-                                                    "d": {
-                                                        "server_id": self.target_guild,
-                                                        "user_id": self.user_id,
-                                                        "session_id": self.voice_session_id,
-                                                        "token": self.voice_token
-                                                    }
-                                                })
-                                                
-                                                async def v_heartbeater():
-                                                    while not v_ws.closed and not self._stop:
-                                                        await asyncio.sleep(v_interval)
-                                                        try:
-                                                            await v_ws.send_json({"op": 3, "d": int(asyncio.get_event_loop().time() * 1000)})
-                                                        except:
-                                                            break
-                                                            
-                                                v_hb_task = asyncio.create_task(v_heartbeater())
-                                                
-                                                server_ip = None
-                                                server_port = None
-                                                ssrc = None
-                                                secret_key = None
-                                                encryption_mode = "xsalsa20_poly1305"
-                                                
-                                                # Leitura do Voice WS
-                                                async for v_msg in v_ws:
-                                                    if self._stop: break
-                                                    if v_msg.type == aiohttp.WSMsgType.TEXT:
-                                                        v_data = json.loads(v_msg.data)
-                                                        v_op = v_data.get("op")
-                                                        v_d = v_data.get("d", {})
-                                                        
-                                                        if v_op == 2: # Ready
-                                                            server_ip = v_d.get("ip")
-                                                            server_port = v_d.get("port")
-                                                            ssrc = v_d.get("ssrc")
-                                                            modes = v_d.get("modes", [])
-                                                            
-                                                            if "aead_aes256_gcm_rtpsize" in modes:
-                                                                encryption_mode = "aead_aes256_gcm_rtpsize"
-                                                            elif "xsalsa20_poly1305" in modes:
-                                                                encryption_mode = "xsalsa20_poly1305"
-                                                            else:
-                                                                encryption_mode = modes[0] if modes else "xsalsa20_poly1305"
-
-                                                            # IP Discovery via UDP para abrir a porta na call
-                                                            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                                                            sock.settimeout(3.0)
-                                                            
-                                                            packet = bytearray(70)
-                                                            struct.pack_into("!H", packet, 0, 1)
-                                                            struct.pack_into("!H", packet, 2, 70)
-                                                            struct.pack_into("!I", packet, 4, ssrc)
-                                                            
-                                                            sock.sendto(packet, (server_ip, server_port))
-                                                            try:
-                                                                resp, _ = sock.recvfrom(2047)
-                                                                ip_end = resp.find(b'\x00', 8)
-                                                                if ip_end == -1: ip_end = 72
-                                                                ext_ip = resp[8:ip_end].decode('utf-8', errors='ignore')
-                                                                ext_port = struct.unpack_from("!H", resp, 72)[0]
-                                                            except Exception:
-                                                                ext_ip = server_ip
-                                                                ext_port = server_port
-
-                                                            # Select Protocol (Opcode 1)
-                                                            await v_ws.send_json({
-                                                                "op": 1,
-                                                                "d": {
-                                                                    "protocol": "udp",
-                                                                    "data": {
-                                                                        "address": ext_ip,
-                                                                        "port": ext_port,
-                                                                        "mode": encryption_mode
-                                                                    }
-                                                                }
-                                                            })
-                                                            
-                                                        elif v_op == 4: # Session Description (Chave de criptografia recebida)
-                                                            secret_key = v_d.get("secret_key")
-                                                            self.status = "🟢 Conectado na Call (24/7 Ativo)"
-                                                            await self._send_log("✅ Conexão estabelecida e confirmada na call de voz!")
-                                                            
-                                                            # Inicia loop de pacotes UDP/RTP para manter a conta viva na call
-                                                            async def rtp_loop():
-                                                                seq = 0
-                                                                timestamp = 0
-                                                                box = nacl.secret.SecretBox(bytes(secret_key)) if (HAS_NACD and secret_key) else None
-                                                                while not self._stop and sock:
-                                                                    try:
-                                                                        # Monta cabeçalho RTP (12 bytes)
-                                                                        header = bytearray(12)
-                                                                        header[0] = 0x80
-                                                                        header[1] = 0x78 # Payload Opus
-                                                                        struct.pack_into("!H", header, 2, seq & 0xFFFF)
-                                                                        struct.pack_into("!I", header, 4, timestamp)
-                                                                        struct.pack_into("!I", header, 8, ssrc)
-                                                                        
-                                                                        payload = b'\xF8\xFF\FE' # Frame de silêncio Opus
-                                                                        
-                                                                        if box:
-                                                                            # Criptografia compatível com o modo do Discord
-                                                                            nonce = bytearray(24)
-                                                                            nonce[:12] = header
-                                                                            encrypted = box.encrypt(bytes(payload), bytes(nonce))
-                                                                            packet = header + encrypted.ciphertext
-                                                                        else:
-                                                                            packet = header + payload
-                                                                            
-                                                                        sock.sendto(packet, (server_ip, server_port))
-                                                                        
-                                                                        seq += 1
-                                                                        timestamp += 960
-                                                                        if timestamp >= 4294967296: timestamp = 0
-                                                                    except Exception:
-                                                                        pass
-                                                                    await asyncio.sleep(0.02) # Envia a cada 20ms
-                                                                    
-                                                            asyncio.create_task(rtp_loop())
-
-                                                    elif v_msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                                                        break
-                                                v_hb_task.cancel()
-                                    except Exception as ex:
-                                        log.error(f"Erro no Voice Gateway [Sessão {self.session_id}]: {ex}")
-                                    finally:
-                                        if sock:
-                                            try: sock.close()
-                                            except: pass
-                                await asyncio.sleep(5)
-
-                        # Leitura de mensagens do Gateway Principal
-                        async for msg in ws:
-                            if self._stop: break
-                            if msg.type == aiohttp.WSMsgType.TEXT:
-                                data = json.loads(msg.data)
-                                op = data.get("op")
-                                t = data.get("t")
-                                d = data.get("d", {})
-                                
-                                if op == 9: # Invalid Session
-                                    self.status = "Erro: Token Inválido ou Sessão Expirada"
-                                    self._stop = True
-                                    await self._send_log("🔴 **Erro Grave** - Token Inválido ou expirado. Sessão paralisada.")
-                                    break
-                                    
-                                if op == 0 and t == "READY":
-                                    self.user_id = d.get("user", {}).get("id")
-                                    self.status = "Autenticado. Entrando na call..."
-                                    if self.target_guild and self.target_channel:
-                                        await ws.send_json({
-                                            "op": 4,
-                                            "d": {
-                                                "guild_id": self.target_guild,
-                                                "channel_id": self.target_channel,
-                                                "self_mute": self.mute,
-                                                "self_deaf": self.mute
-                                            }
-                                        })
-                                        
-                                if op == 0 and t == "VOICE_STATE_UPDATE":
-                                    if str(d.get("user_id")) == str(self.user_id):
-                                        self.voice_session_id = d.get("session_id")
-                                        if not d.get("channel_id"):
-                                            self.voice_endpoint = None
-                                            self.voice_token = None
-                                            self.voice_session_id = None
-                                            self.status = "Desconectado do canal de voz"
-                                            
-                                if op == 0 and t == "VOICE_SERVER_UPDATE":
-                                    if str(d.get("guild_id")) == str(self.target_guild):
-                                        self.voice_endpoint = d.get("endpoint")
-                                        self.voice_token = d.get("token")
-                                        if voice_task is None or voice_task.done():
-                                            voice_task = asyncio.create_task(manage_voice_connection())
-
-                            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                                break
-                                
-                        hb_task.cancel()
-                        if voice_task: voice_task.cancel()
+                self._send_json(self._build_heartbeat_payload())
+                log.debug("[FarmCall] Heartbeat enviado (seq=%s)", self._sequence)
+                time.sleep(self._heartbeat_interval / 1000.0)
             except Exception as e:
-                self.status = "Erro de conexão (Tentando reconectar...)"
-                log.error(f"Erro FarmCall [Sessão {self.session_id}]: {e}")
-            
-            if not self._stop:
-                self.status = "Reconectando em 10s..."
-                await asyncio.sleep(10)
+                log.error("[FarmCall] Erro no heartbeat: %s", e)
+                break
 
-    def start(self):
-        self._stop = False
-        self.task = asyncio.create_task(self.run())
+    def _receive_loop(self) -> None:
+        """Escuta mensagens do Gateway em background."""
+        while not self._shutdown and self.ws is not None:
+            try:
+                payload = self.ws.recv()
+                if payload is None:
+                    break
 
-    async def stop(self):
-        self._stop = True
-        self.status = "Desconectado"
-        if self.task:
-            self.task.cancel()
-        await self._send_log("🔴 **FarmCall Parado**.")
+                message = json.loads(payload)
+                op = message.get("op")
+                if op == 11:
+                    continue
 
-ACTIVE_WORKERS: dict[str, FarmWorker] = {}
+                if message.get("s") is not None:
+                    self._sequence = message.get("s")
 
-# ---------------------------------------------------------------------------
-# Helpers & Utilidades
-# ---------------------------------------------------------------------------
+                if op == 0 and message.get("t") == "READY":
+                    user_data = (message.get("d") or {}).get("user") or {}
+                    if user_data.get("id") is not None:
+                        self._self_user_id = str(user_data["id"])
+
+                if op == 0 and message.get("t") == "VOICE_STATE_UPDATE":
+                    data = message.get("d") or {}
+                    if self._self_user_id and str(data.get("user_id")) == str(self._self_user_id):
+                        target_channel_id = self._target_channel_id
+                        if target_channel_id and self._connected and not self._shutdown:
+                            channel_id = data.get("channel_id")
+                            if channel_id is None or str(channel_id) != str(target_channel_id):
+                                self._schedule_rejoin(
+                                    self._target_guild_id or "",
+                                    target_channel_id,
+                                    self._target_mute,
+                                    self._target_deaf,
+                                )
+            except Exception as exc:
+                if not self._shutdown:
+                    self._error = str(exc)
+                    log.warning("[FarmCall] Falha no receiver do Gateway: %s", exc)
+                break
+
+    async def connect(self) -> bool:
+        """Abre o WebSocket do Gateway, autentica a conta e prepara a sessão."""
+        self._shutdown = False
+        self._error = None
+
+        try:
+            self.session = aiohttp.ClientSession(
+                headers={**self.HEADERS, "Authorization": self.token}
+            )
+
+            if websocket is None:
+                self._error = "Dependência websocket-client não instalada"
+                await self.disconnect()
+                return False
+
+            self.ws = websocket.WebSocket()
+            self.ws.connect(
+                self.GATEWAY_URL,
+                header={
+                    "Origin": "https://discord.com",
+                    "User-Agent": self.HEADERS["User-Agent"],
+                },
+                timeout=10,
+            )
+
+            hello = json.loads(self.ws.recv())
+            if hello.get("op") != 10:
+                self._error = "Resposta inesperada do Gateway"
+                await self.disconnect()
+                return False
+
+            self._heartbeat_interval = hello["d"]["heartbeat_interval"]
+            self._heartbeat_thread = threading.Thread(
+                target=self._heartbeat_loop,
+                daemon=True,
+                name="farmcall-heartbeat",
+            )
+            self._heartbeat_thread.start()
+
+            self._receive_thread = threading.Thread(
+                target=self._receive_loop,
+                daemon=True,
+                name="farmcall-receiver",
+            )
+            self._receive_thread.start()
+
+            self._send_json(self._build_auth_payload())
+
+            self._connected = True
+            self._ready_event.set()
+            self._guilds = []
+            self._clear_rejoin_timer()
+
+            log.info("[FarmCall] Gateway conectado e conta autenticada")
+            return True
+
+        except Exception as e:
+            log.error("[FarmCall] Erro ao conectar: %s", e)
+            self._error = str(e)
+            await self.disconnect()
+            return False
+
+    async def join_voice_channel(self, guild_id: str, channel_id: str, mute: bool = False, deaf: bool = True) -> bool:
+        """Envia o payload OP 4 do Gateway para a conta entrar em uma call."""
+        if self.ws is None:
+            self._error = "WebSocket não inicializado"
+            return False
+
+        try:
+            self._target_guild_id = str(guild_id)
+            self._target_channel_id = str(channel_id)
+            self._target_mute = mute
+            self._target_deaf = deaf
+            self._clear_rejoin_timer()
+
+            payload = self._build_voice_payload(guild_id, channel_id, mute, deaf)
+            self._send_json(payload)
+            if mute or True:
+                await asyncio.sleep(0.35)
+                self._send_json(payload)
+            self._connected = True
+            self._error = None
+            log.info(
+                "[FarmCall] Payload OP 4 enviado para %s/%s (mute=%s deaf=%s)",
+                guild_id,
+                channel_id,
+                mute,
+                deaf,
+            )
+            return True
+        except Exception as e:
+            self._error = f"Erro ao entrar no canal: {e}"
+            log.error("[FarmCall] %s", self._error)
+            return False
+
+    async def leave_voice_channel(self, guild_id: str) -> bool:
+        """Envia um payload OP 4 com channel_id nulo para remover a conta da call."""
+        if self.ws is None:
+            self._error = "WebSocket não inicializado"
+            return False
+
+        try:
+            self._target_guild_id = None
+            self._target_channel_id = None
+            self._clear_rejoin_timer()
+            self._send_json(self._build_voice_payload(guild_id, None, False, False))
+            self._connected = False
+            self._error = None
+            log.info("[FarmCall] Payload OP 4 de saída enviado para %s", guild_id)
+            return True
+        except Exception as e:
+            log.error("[FarmCall] Erro ao sair do canal: %s", e)
+            return False
+
+    async def disconnect(self) -> None:
+        """Fecha a conexão WebSocket e limpa recursos."""
+        self._shutdown = True
+        self._connected = False
+        self._clear_rejoin_timer()
+
+        if self.ws is not None:
+            try:
+                self.ws.close()
+            except Exception:
+                pass
+            self.ws = None
+
+        if self.session:
+            try:
+                await self.session.close()
+            except Exception:
+                pass
+            self.session = None
+
+        self._ready_event.clear()
+
+    def is_connected(self) -> bool:
+        return self._connected and self.ws is not None
+
+    def get_error(self) -> Optional[str]:
+        return self._error
+
+    def get_guilds(self) -> list[dict]:
+        return self._guilds
+
+    async def fetch_voice_channels(self, guild_id: str) -> list[dict]:
+        """Busca canais de voz de um servidor via API REST."""
+        if not self.session:
+            return []
+        try:
+            url = f"{self.API_BASE}/guilds/{guild_id}/channels"
+            async with self.session.get(url) as resp:
+                if resp.status != 200:
+                    return []
+                channels = await resp.json()
+                voice_channels = []
+                for ch in channels:
+                    if ch.get("type") == 2:
+                        voice_channels.append({
+                            "id": ch["id"],
+                            "name": ch["name"],
+                        })
+                return voice_channels
+        except Exception as e:
+            log.error("[FarmCall] Erro ao buscar canais: %s", e)
+            return []
+
+
+class FarmCallConnection:
+    """Gerencia uma sessão de farm call completa via WebSocket puro."""
+
+    def __init__(self, bot_guild_id: int, user_id: int, token: str,
+                 target_guild_id: str, target_channel_id: str, muted: bool):
+        self.bot_guild_id = bot_guild_id
+        self.user_id = user_id
+        self.token = token
+        self.target_guild_id = target_guild_id
+        self.target_channel_id = target_channel_id
+        self.muted = muted
+
+        self.client = DiscordGatewayClient(token)
+        self.status = "Desconectada"
+        self.connected_at: Optional[datetime] = None
+        self.reconnect_attempts = 0
+        self._reconnect_task: Optional[asyncio.Task] = None
+        self._shutdown = False
+
+    async def start(self) -> str:
+        """Inicia a conexão e entra na call."""
+        user_key = str(self.user_id)
+        async with active_farms_lock:
+            if user_key in active_farms and active_farms[user_key] is not self:
+                existing = active_farms[user_key]
+                if existing.status == "Conectada":
+                    self.client._error = "Esta conta já está em um FarmCall ativo"
+                    self.status = "Erro"
+                    return "Erro"
+                else:
+                    del active_farms[user_key]
+            active_farms[user_key] = self
+
+        ready = await self.client.connect()
+        if not ready:
+            self.status = "Erro"
+            async with active_farms_lock:
+                if user_key in active_farms and active_farms[user_key] is self:
+                    del active_farms[user_key]
+            return "Erro"
+
+        joined = await self.client.join_voice_channel(
+            self.target_guild_id,
+            self.target_channel_id,
+            mute=self.muted,
+            deaf=False,
+        )
+
+        if joined:
+            self.connected_at = datetime.now(timezone.utc)
+            self.reconnect_attempts = 0
+            self.status = "Conectada"
+            self._reconnect_task = asyncio.create_task(self._monitor())
+        else:
+            self.status = "Erro"
+            self.client._error = self.client._error or "Não foi possível entrar no canal de voz"
+            await self.client.disconnect()
+            async with active_farms_lock:
+                if user_key in active_farms and active_farms[user_key] is self:
+                    del active_farms[user_key]
+
+        return self.status
+
+    async def _monitor(self):
+        """Monitora a conexão e reconecta se necessário."""
+        while not self._shutdown:
+            try:
+                await asyncio.sleep(30)
+
+                if self._shutdown:
+                    break
+
+                if not self.client.is_connected():
+                    if self.reconnect_attempts < 5:
+                        self.status = "Reconectando"
+                        self.reconnect_attempts += 1
+                        log.info("[FarmCall] Tentando reconexão %d/5 para usuário %s",
+                                 self.reconnect_attempts, self.user_id)
+
+                        await self.client.disconnect()
+                        await asyncio.sleep(min(2 ** self.reconnect_attempts, 60))
+
+                        if not self._shutdown:
+                            ready = await self.client.connect()
+                            if ready:
+                                joined = await self.client.join_voice_channel(
+                                    self.target_guild_id,
+                                    self.target_channel_id,
+                                    mute=self.muted,
+                                    deaf=False,
+                                )
+                                if joined:
+                                    self.connected_at = datetime.now(timezone.utc)
+                                    self.reconnect_attempts = 0
+                                    self.status = "Conectada"
+                                else:
+                                    self.status = "Erro"
+                            else:
+                                self.status = "Erro"
+                    else:
+                        self.status = "Erro"
+                        log.error("[FarmCall] Máximo de reconexões atingido para usuário %s", self.user_id)
+                        break
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                log.error("[FarmCall] Erro no monitoramento: %s", e)
+
+    async def stop(self) -> str:
+        """Para a conexão e remove do active_farms."""
+        self._shutdown = True
+
+        user_key = str(self.user_id)
+        async with active_farms_lock:
+            if user_key in active_farms and active_farms[user_key] is self:
+                del active_farms[user_key]
+
+        if self._reconnect_task and not self._reconnect_task.done():
+            self._reconnect_task.cancel()
+            try:
+                await self._reconnect_task
+            except asyncio.CancelledError:
+                pass
+
+        await self.client.leave_voice_channel(self.target_guild_id)
+        await self.client.disconnect()
+        self.status = "Desconectada"
+        self.connected_at = None
+        return "Desconectada"
+
+    async def check(self) -> str:
+        if self.status == "Erro":
+            return "Erro"
+
+        if self.client.is_connected():
+            self.status = "Conectada"
+            self.reconnect_attempts = 0
+        elif not self._shutdown:
+            self.status = "Reconectando"
+        else:
+            self.status = "Desconectada"
+
+        return self.status
+
+    def get_duration(self) -> Optional[str]:
+        if not self.connected_at or self.status != "Conectada":
+            return None
+        duration = datetime.now(timezone.utc) - self.connected_at
+        hours, remainder = divmod(int(duration.total_seconds()), 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours}h {minutes}m {seconds}s"
+
+    def get_error(self) -> Optional[str]:
+        return self.client.get_error()
+
+
+class FarmCallManager:
+    """Gerencia todas as conexões ativas."""
+
+    def __init__(self):
+        self._connections: dict[str, FarmCallConnection] = {}
+        self._lock = asyncio.Lock()
+
+    def _key(self, guild_id: int, user_id: int) -> str:
+        return f"{guild_id}:{user_id}"
+
+    async def start(self, guild_id: int, user_id: int, token: str,
+                    guild_id_target: str, channel_id: str, muted: bool) -> str:
+        async with self._lock:
+            key = self._key(guild_id, user_id)
+
+            if key in self._connections:
+                await self._connections[key].stop()
+                del self._connections[key]
+
+            conn = FarmCallConnection(guild_id, user_id, token, guild_id_target, channel_id, muted)
+            self._connections[key] = conn
+
+            status = await conn.start()
+            return status
+
+    async def stop(self, guild_id: int, user_id: int) -> str:
+        async with self._lock:
+            key = self._key(guild_id, user_id)
+            if key not in self._connections:
+                return "Desconectada"
+
+            status = await self._connections[key].stop()
+            del self._connections[key]
+            return status
+
+    async def status(self, guild_id: int, user_id: int) -> str:
+        key = self._key(guild_id, user_id)
+        if key not in self._connections:
+            return "Desconectada"
+        return await self._connections[key].check()
+
+    def get_connection(self, guild_id: int, user_id: int) -> Optional[FarmCallConnection]:
+        return self._connections.get(self._key(guild_id, user_id))
+
+    async def cleanup(self):
+        async with self._lock:
+            for conn in list(self._connections.values()):
+                await conn.stop()
+            self._connections.clear()
+
+
+_farmcall_manager = FarmCallManager()
+
+
+# ===========================================================================
+# VALIDAÇÃO DE TOKEN (HTTP REST)
+# ===========================================================================
+
+async def _validate_token_async(token: str) -> tuple[bool, Optional[str]]:
+    if len(token.strip()) < 8:
+        return False, "Token muito curto"
+
+    headers = {
+        "Authorization": token,
+        "User-Agent": DiscordGatewayClient.HEADERS["User-Agent"],
+    }
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://discord.com/api/v9/users/@me", headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    username = data.get("username", "?")
+                    discriminator = data.get("discriminator", "0")
+                    log.info("[FarmCall] Token válido: %s#%s", username, discriminator)
+                    return True, None
+                elif resp.status == 401:
+                    return False, "Token inválido ou expirado (401)"
+                else:
+                    return False, f"Erro HTTP {resp.status}"
+    except aiohttp.ClientError as e:
+        return False, f"Erro de conexão: {e}"
+    except Exception as e:
+        return False, str(e)
+
+
+# ===========================================================================
+# FETCH DE SERVIDORES E CANAIS
+# ===========================================================================
+
+async def _fetch_user_guilds(token: str) -> tuple[list[dict], Optional[str]]:
+    client = DiscordGatewayClient(token)
+    try:
+        ready = await client.connect()
+        if ready:
+            guilds = client.get_guilds()
+            if guilds:
+                await client.disconnect()
+                return guilds, None
+    except Exception as e:
+        log.warning("[FarmCall] Gateway falhou ao listar servidores: %s", e)
+
+    headers = {
+        "Authorization": token,
+        "User-Agent": DiscordGatewayClient.HEADERS["User-Agent"],
+    }
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                "https://discord.com/api/v9/users/@me/guilds",
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    guilds = [
+                        {"id": str(g.get("id", "")), "name": g.get("name", "Sem nome")}
+                        for g in data
+                        if g.get("id")
+                    ]
+                    if guilds:
+                        return guilds, None
+                    return [], "Nenhum servidor encontrado para este token"
+                if resp.status == 401:
+                    return [], "Token inválido ou expirado (401)"
+                if resp.status == 403:
+                    return [], "Token sem permissão para listar servidores (403)"
+                return [], f"Erro HTTP {resp.status}"
+    except Exception as e:
+        return [], str(e)
+
+
+async def _fetch_voice_channels(token: str, guild_id: str) -> tuple[list[dict], Optional[str]]:
+    headers = {
+        "Authorization": token,
+        "User-Agent": DiscordGatewayClient.HEADERS["User-Agent"],
+    }
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            url = f"https://discord.com/api/v9/guilds/{guild_id}/channels"
+            async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status != 200:
+                    return [], f"Erro HTTP {resp.status}"
+                channels = await resp.json()
+                voice_channels = []
+                for ch in channels:
+                    if ch.get("type") == 2:
+                        voice_channels.append({
+                            "id": ch["id"],
+                            "name": ch["name"],
+                        })
+                return voice_channels, None
+    except Exception as e:
+        return [], str(e)
+
+
+# ===========================================================================
+# PONTOS DE EXTENSÃO
+# ===========================================================================
+
+async def hook_validar_conta(token: str, *, guild_id: int, user_id: int) -> bool:
+    valido, _ = await _validate_token_async(token)
+    return valido
+
+
+async def hook_iniciar_farmcall(*, guild_id: int, user_id: int, guild_id_target: str,
+                                 channel_id: str, mutado: bool) -> str:
+    token = _token_cache.get(str(user_id))
+    if not token:
+        return "Erro: Token não configurado"
+
+    return await _farmcall_manager.start(
+        guild_id, user_id, token, guild_id_target, channel_id, mutado
+    )
+
+
+async def hook_parar_farmcall(*, guild_id: int, user_id: int) -> str:
+    return await _farmcall_manager.stop(guild_id, user_id)
+
+
+async def hook_checar_status(*, guild_id: int, user_id: int, status_atual: str) -> str:
+    return await _farmcall_manager.status(guild_id, user_id)
+
+
+# ===========================================================================
+# LOGS
+# ===========================================================================
+
+async def _send_log(bot, guild_id: int, message: str, level: str = "info", user: discord.User | None = None):
+    try:
+        cfg = _cfg(bot, guild_id)
+        ch_id = cfg.get("log_channel_id")
+        if not ch_id:
+            return
+
+        channel = bot.get_channel(ch_id)
+        if not channel:
+            return
+
+        colors = {
+            "info": 0x3498db,
+            "success": 0x2ecc71,
+            "warning": 0xf39c12,
+            "error": 0xe74c3c,
+        }
+
+        embed = discord.Embed(
+            description=message,
+            color=colors.get(level, 0x3498db),
+            timestamp=datetime.now(timezone.utc)
+        )
+        if user is not None:
+            avatar = getattr(user, "display_avatar", None)
+            if avatar is not None:
+                embed.set_thumbnail(url=avatar.url)
+        embed.set_footer(text="FarmCall System")
+        await channel.send(embed=embed)
+    except Exception as e:
+        log.error("[FarmCall] Erro ao enviar log: %s", e)
+
+
+# ===========================================================================
+# Helpers de config
+# ===========================================================================
 def _cfg(bot, guild_id: int) -> dict:
     full = bot.get_guild_config(guild_id)
-    sec = full.setdefault(SECTION, {})
+    sec  = full.setdefault(SECTION, {})
     for k, v in DEFAULTS.items():
         sec.setdefault(k, copy.deepcopy(v))
     sec.setdefault("embed_cfg", {})
     for k, v in DEFAULTS["embed_cfg"].items():
         sec["embed_cfg"].setdefault(k, copy.deepcopy(v))
+    sec.setdefault("accounts", {})
     sec.setdefault("sessions", {})
     return sec
+
 
 def _save(bot) -> None:
     bot.save_guild_config()
 
-def _check_admin(interaction: discord.Interaction, bot) -> bool:
-    if interaction.user.guild_permissions.administrator: return True
-    cfg = _cfg(bot, interaction.guild_id)
-    roles = cfg.get("staff_role_ids", [])
-    if not roles: return False
-    user_roles = [r.id for r in interaction.user.roles]
-    return any(r in user_roles for r in roles)
 
-async def _api_get(url: str, token: str) -> tuple[bool, dict | list | str]:
-    headers = {"Authorization": token}
-    async with aiohttp.ClientSession() as session:
-        async with session.get(url, headers=headers) as resp:
-            if resp.status == 200:
-                return True, await resp.json()
-            return False, await resp.text()
-
-# ---------------------------------------------------------------------------
-# Interfaces UI (Usuário e Sessões)
-# ---------------------------------------------------------------------------
-class CreateSessionModal(discord.ui.Modal, title="Adicionar Nova Conta"):
-    name_input = discord.ui.TextInput(label="Nome da Conta (Apelido)", style=discord.TextStyle.short, required=True, placeholder="Ex: Conta Secundária")
-    token_input = discord.ui.TextInput(label="Token da Conta", style=discord.TextStyle.short, required=True, placeholder="Cole o token aqui")
-
-    def __init__(self, bot):
-        super().__init__()
-        self.bot = bot
-
-    async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
-        token = self.token_input.value.strip().replace('"', '')
-        name = self.name_input.value.strip()
-        
-        success, data = await _api_get("https://discord.com/api/v10/users/@me", token)
-        if not success:
-            await interaction.followup.send("❌ **Token Inválido!** Verifique e tente novamente.", ephemeral=True)
-            return
-            
-        cfg = _cfg(self.bot, interaction.guild_id)
-        session_id = uuid.uuid4().hex[:8]
-        now = datetime.utcnow().isoformat()
-        
-        cfg["sessions"][session_id] = {
-            "id": session_id,
-            "owner_id": str(interaction.user.id),
-            "name": f"{name} ({data.get('username')})",
-            "token": token,
-            "target_guild": None,
-            "target_channel": None,
-            "mute": True,
-            "active": False,
-            "created_at": now,
-            "last_updated": now,
-            "history": [f"[{now}] Conta cadastrada no sistema."],
-            "status": "Configuração Pendente"
-        }
-        _save(self.bot)
-        
-        await interaction.followup.send(f"✅ Conta **{name}** adicionada com sucesso!\nAbra **Minhas Contas** no menu para configurar o canal e iniciá-la.", ephemeral=True)
-
-class SessionManageView(discord.ui.View):
-    def __init__(self, bot, session_id: str, guild_id: int):
-        super().__init__(timeout=120)
-        self.bot = bot
-        self.session_id = session_id
-        self.guild_id = guild_id
-        
-    async def _get_session(self):
-        return _cfg(self.bot, self.guild_id)["sessions"].get(self.session_id)
-
-    @discord.ui.button(label="Iniciar/Parar", style=discord.ButtonStyle.primary, emoji="🚀", row=0)
-    async def btn_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
-        session = await self._get_session()
-        if not session: return await interaction.response.send_message("Sessão não encontrada.", ephemeral=True)
-        
-        if not session.get("target_channel"):
-            return await interaction.response.send_message("❌ Você precisa configurar o canal de voz primeiro (Botão ⚙️)!", ephemeral=True)
-
-        await interaction.response.defer(ephemeral=True)
-        cfg = _cfg(self.bot, self.guild_id)
-        
-        if session.get("active"):
-            if self.session_id in ACTIVE_WORKERS:
-                await ACTIVE_WORKERS[self.session_id].stop()
-                del ACTIVE_WORKERS[self.session_id]
-            cfg["sessions"][self.session_id]["active"] = False
-            msg = "✅ Sessão **parada** com sucesso."
-        else:
-            if self.session_id in ACTIVE_WORKERS:
-                await ACTIVE_WORKERS[self.session_id].stop()
-            worker = FarmWorker(self.bot, self.guild_id, self.session_id, session)
-            ACTIVE_WORKERS[self.session_id] = worker
-            worker.start()
-            cfg["sessions"][self.session_id]["active"] = True
-            msg = "✅ Sessão **iniciada**. Ela se conectará na call em instantes."
-            
-        _save(self.bot)
-        await interaction.edit_original_response(content=msg, embed=None, view=None)
-
-    @discord.ui.button(label="Configurar Canal", style=discord.ButtonStyle.secondary, emoji="⚙️", row=0)
-    async def btn_config(self, interaction: discord.Interaction, button: discord.ui.Button):
-        session = await self._get_session()
-        token = session["token"]
-        await interaction.response.defer(ephemeral=True)
-        success, guilds = await _api_get("https://discord.com/api/v10/users/@me/guilds", token)
-        if not success:
-            return await interaction.edit_original_response(content="❌ Token inválido. Remova e adicione a conta novamente.")
-            
-        view = discord.ui.View()
-        view.add_item(ConfigGuildSelect(self.bot, token, self.session_id, guilds))
-        await interaction.edit_original_response(content="**Passo 1:** Selecione o servidor onde a conta entrará.", embed=None, view=view)
-
-    @discord.ui.button(label="Ver Logs", style=discord.ButtonStyle.secondary, emoji="📄", row=1)
-    async def btn_logs(self, interaction: discord.Interaction, button: discord.ui.Button):
-        session = await self._get_session()
-        hist = session.get("history", [])
-        txt = "\n".join(hist) if hist else "Nenhum log registrado."
-        await interaction.response.send_message(f"**Histórico da Sessão:**\n```\n{txt[-1900:]}\n```", ephemeral=True)
-
-    @discord.ui.button(label="Remover Conta", style=discord.ButtonStyle.danger, emoji="🗑️", row=1)
-    async def btn_delete(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if self.session_id in ACTIVE_WORKERS:
-            await ACTIVE_WORKERS[self.session_id].stop()
-            del ACTIVE_WORKERS[self.session_id]
-            
-        cfg = _cfg(self.bot, self.guild_id)
-        if self.session_id in cfg["sessions"]:
-            del cfg["sessions"][self.session_id]
-            _save(self.bot)
-            
-        await interaction.response.edit_message(content="✅ Conta removida permanentemente.", embed=None, view=None)
-
-class UserSessionsSelect(discord.ui.Select):
-    def __init__(self, bot, sessions: list[dict]):
-        self.bot = bot
-        options = []
-        for s in sessions[:25]:
-            status_emoji = "🟢" if s.get("active") else "🔴"
-            options.append(discord.SelectOption(
-                label=s["name"][:100], 
-                value=s["id"], 
-                description=f"Status: {s.get('status', 'Pendente')}"[:100], 
-                emoji=status_emoji
-            ))
-            
-        if not options:
-            options.append(discord.SelectOption(label="Nenhuma conta encontrada", value="none"))
-            
-        super().__init__(placeholder="Selecione uma conta para gerenciar...", options=options, min_values=1, max_values=1)
-
-    async def callback(self, interaction: discord.Interaction):
-        if self.values[0] == "none":
-            return await interaction.response.send_message("Nenhuma conta para gerenciar.", ephemeral=True)
-            
-        session_id = self.values[0]
-        cfg = _cfg(self.bot, interaction.guild_id)
-        session = cfg["sessions"].get(session_id)
-        
-        embed = discord.Embed(title=f"Conta: {session['name']}", color=0x2B2D31)
-        embed.add_field(name="ID da Sessão", value=f"`{session_id}`")
-        embed.add_field(name="Proprietário", value=f"<@{session['owner_id']}>")
-        embed.add_field(name="Criada em", value=session.get("created_at", "Desconhecido")[:10])
-        embed.add_field(name="Canal Alvo", value=f"`{session.get('target_channel', 'Não definido')}`")
-        embed.add_field(name="Mute", value="Ligado" if session.get("mute") else "Desligado")
-        embed.add_field(name="Status Atual", value=f"**{session.get('status', 'Desconhecido')}**")
-        
-        view = SessionManageView(self.bot, session_id, interaction.guild_id)
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
-
-# --- Fluxo de Configuração de Canal ---
-class ConfigMuteView(discord.ui.View):
-    def __init__(self, bot, session_id: str, guild_id: str, channel_id: str):
-        super().__init__()
-        self.bot = bot
-        self.session_id = session_id
-        self.guild_id = guild_id
-        self.channel_id = channel_id
-
-    async def _save_and_finish(self, interaction: discord.Interaction, mute: bool):
-        cfg = _cfg(self.bot, interaction.guild_id)
-        if self.session_id in cfg["sessions"]:
-            cfg["sessions"][self.session_id].update({
-                "target_guild": self.guild_id,
-                "target_channel": self.channel_id,
-                "mute": mute,
-                "status": "Configurado, pronto para iniciar."
-            })
-            _save(self.bot)
-            await interaction.response.edit_message(content="✅ **Canal configurado com sucesso!**\nVocê já pode iniciar a conexão no menu de gerenciamento.", view=None)
-
-    @discord.ui.button(label="Entrar Mutado e Ensurdecido", style=discord.ButtonStyle.secondary, emoji="🔇")
-    async def btn_mute(self, interaction: discord.Interaction, btn: discord.ui.Button):
-        await self._save_and_finish(interaction, True)
-
-    @discord.ui.button(label="Entrar com Microfone", style=discord.ButtonStyle.success, emoji="🔊")
-    async def btn_unmute(self, interaction: discord.Interaction, btn: discord.ui.Button):
-        await self._save_and_finish(interaction, False)
-
-class ConfigChannelSelect(discord.ui.Select):
-    def __init__(self, bot, session_id: str, guild_id: str, channels: list):
-        self.bot = bot
-        self.session_id = session_id
-        self.target_guild = guild_id
-        options = []
-        vcs = [c for c in channels if c.get("type") in (2, 13)][:25]
-        for ch in vcs:
-            options.append(discord.SelectOption(label=ch["name"][:100], value=str(ch["id"]), emoji="🔊"))
-        if not options:
-            options.append(discord.SelectOption(label="Nenhum canal", value="none"))
-        super().__init__(placeholder="Selecione o Canal de Voz...", options=options)
-
-    async def callback(self, interaction: discord.Interaction):
-        if self.values[0] == "none": return await interaction.response.defer()
-        target_channel = self.values[0]
-        view = ConfigMuteView(self.bot, self.session_id, self.target_guild, target_channel)
-        await interaction.response.edit_message(content="**Passo 3:** Como a conta deve entrar na call?", view=view)
-
-class ConfigGuildSelect(discord.ui.Select):
-    def __init__(self, bot, token: str, session_id: str, guilds: list):
-        self.bot = bot
-        self.token = token
-        self.session_id = session_id
-        options = []
-        for g in guilds[:25]:
-            options.append(discord.SelectOption(label=g["name"][:100], value=str(g["id"])))
-        super().__init__(placeholder="Selecione o Servidor...", options=options)
-
-    async def callback(self, interaction: discord.Interaction):
-        target_guild = self.values[0]
-        await interaction.response.defer(ephemeral=True)
-        success, channels = await _api_get(f"https://discord.com/api/v10/guilds/{target_guild}/channels", self.token)
-        if not success:
-            return await interaction.edit_original_response(content="❌ Erro ao buscar canais.", view=None)
-        view = discord.ui.View()
-        view.add_item(ConfigChannelSelect(self.bot, self.session_id, target_guild, channels))
-        await interaction.edit_original_response(content="**Passo 2:** Selecione o Canal de Voz.", view=view)
-
-# --- Menu Principal ---
-class FarmMenuView(discord.ui.View):
-    def __init__(self, bot):
-        super().__init__(timeout=None)
-        self.bot = bot
-        options = [discord.SelectOption(label=l, description=d, emoji=e, value=v) for l, d, e, v in _DROPDOWN_OPTIONS]
-        select = discord.ui.Select(custom_id="farmcall:main_menu", placeholder="Selecione uma opção...", options=options)
-        select.callback = self.select_callback
-        self.add_item(select)
-
-    async def select_callback(self, interaction: discord.Interaction):
-        val = interaction.data["values"][0]
-        user_id = str(interaction.user.id)
-        cfg = _cfg(self.bot, interaction.guild_id)
-        all_sessions = cfg.get("sessions", {})
-
-        if val == "add_session":
-            await interaction.response.send_modal(CreateSessionModal(self.bot))
-            
-        elif val == "my_sessions":
-            my_sessions = [s for s in all_sessions.values() if s.get("owner_id") == user_id]
-            if not my_sessions:
-                return await interaction.response.send_message("❌ Você não tem nenhuma conta configurada. Use 'Adicionar Nova Conta'.", ephemeral=True)
-            
-            view = discord.ui.View()
-            view.add_item(UserSessionsSelect(self.bot, my_sessions))
-            await interaction.response.send_message("Selecione qual conta você deseja gerenciar:", view=view, ephemeral=True)
-            
-        elif val == "admin_panel":
-            if not _check_admin(interaction, self.bot):
-                return await interaction.response.send_message("❌ Você não tem permissão para visualizar todas as sessões.", ephemeral=True)
-            
-            sess_list = list(all_sessions.values())
-            if not sess_list:
-                return await interaction.response.send_message("Nenhuma sessão cadastrada no servidor.", ephemeral=True)
-                
-            view = discord.ui.View()
-            view.add_item(UserSessionsSelect(self.bot, sess_list))
-            await interaction.response.send_message("🛡️ **Painel Admin:** Selecione qualquer conta para gerenciar:", view=view, ephemeral=True)
+def _perm_check(interaction: discord.Interaction, owner_id: int) -> bool:
+    return interaction.user.id == owner_id
 
 
-# ---------------------------------------------------------------------------
-# Painel Administrativo de Configuração
-# ---------------------------------------------------------------------------
 def _fmt_ch(guild: discord.Guild, ch_id: int | None) -> str:
-    if not ch_id: return "Não Definido"
+    if not ch_id:
+        return "Não Definido"
     ch = guild.get_channel(ch_id)
     return ch.mention if ch else "`Canal removido`"
 
+
 def _fmt_roles(guild: discord.Guild, ids: list[int]) -> str:
-    if not ids: return "Não Definido"
-    parts = [r.mention if (r := guild.get_role(rid)) else f"`{rid}`" for rid in ids]
+    if not ids:
+        return "Não Definido"
+    parts = []
+    for rid in ids:
+        r = guild.get_role(rid)
+        parts.append(r.mention if r else f"`{rid}`")
     return ", ".join(parts)
 
+
+def _mask_token(raw: str) -> str:
+    raw = raw.strip()
+    if len(raw) <= 6:
+        return "*" * len(raw)
+    return f"{raw[:2]}{'*' * (len(raw) - 6)}{raw[-4:]}"
+
+
+def _now_str() -> str:
+    return datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
+
+
+# ===========================================================================
+# Painel principal
+# ===========================================================================
 async def build_panel(guild: discord.Guild, bot, config: dict) -> discord.Embed:
     cfg = _cfg(bot, guild.id)
-    embed = discord.Embed(title=f"Painel Farm Call - {guild.name}", color=0x2B2D31)
-    embed.add_field(name="ℹ️ Informações", value=(
-        f"Cargos Admin: {_fmt_roles(guild, cfg['staff_role_ids'])}\n"
-        f"Canal do Menu: {_fmt_ch(guild, cfg['clone_channel_id'])}\n"
-        f"Canal de Logs: {_fmt_ch(guild, cfg['log_channel_id'])}"
-    ), inline=False)
-    if guild.icon: embed.set_thumbnail(url=guild.icon.url)
+
+    embed = discord.Embed(title=f"Farm Call - {guild.name}", color=0x2B2D31)
+    embed.add_field(
+        name="Informações",
+        value=(
+            f"Cargos: {_fmt_roles(guild, cfg['staff_role_ids'])}\n"
+            f"Canal do painel: {_fmt_ch(guild, cfg['farmcall_channel_id'])}\n"
+            f"Canal de logs: {_fmt_ch(guild, cfg['log_channel_id'])}"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="Uso",
+        value=(
+            f"Contas configuradas: {len(cfg['accounts'])}\n"
+            f"Sessões ativas: {sum(1 for s in cfg['sessions'].values() if s.get('status') == 'Conectada')}"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="Trava de servidor",
+        value=("Ativa" if cfg.get("server_lock_enabled", False) else "Desativada"),
+        inline=False,
+    )
+    embed.add_field(
+        name="Observações",
+        value=(
+            "Sistema FarmCall ativo. Cada usuário configura sua conta e "
+            "inicia o FarmCall pelo menu. As conexões são gerenciadas "
+            "automaticamente com reconexão em caso de queda."
+        ),
+        inline=False,
+    )
+    if guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+    embed.set_footer(text=f"{guild.name} ©", icon_url=guild.icon.url if guild.icon else None)
     return embed
 
-class _CanaisModal(discord.ui.Modal, title="Definir Canais"):
-    clone_ch = discord.ui.TextInput(label="ID do Canal do Menu", required=False, max_length=25)
-    log_ch = discord.ui.TextInput(label="ID do Canal de Logs", required=False, max_length=25)
 
-    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict):
+# ===========================================================================
+# Modal de canais
+# ===========================================================================
+class _CanaisModal(discord.ui.Modal, title="Definir Canais do FarmCall"):
+    painel_ch = discord.ui.TextInput(label="ID do Canal do Painel", required=False, max_length=25,
+                                      placeholder="Canal onde o embed com o menu é enviado")
+    log_ch    = discord.ui.TextInput(label="ID do Canal de Logs", required=False, max_length=25,
+                                      placeholder="Canal onde ficam os registros de uso (opcional)")
+
+    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
         super().__init__()
-        self._bot = bot
-        self._owner_id = owner_id
+        self._bot         = bot
+        self._owner_id    = owner_id
         self._module_slug = module_slug
-        if cfg.get("clone_channel_id"): self.clone_ch.default = str(cfg["clone_channel_id"])
-        if cfg.get("log_channel_id"): self.log_ch.default = str(cfg["log_channel_id"])
+        if cfg.get("farmcall_channel_id"):
+            self.painel_ch.default = str(cfg["farmcall_channel_id"])
+        if cfg.get("log_channel_id"):
+            self.log_ch.default = str(cfg["log_channel_id"])
 
-    async def on_submit(self, interaction: discord.Interaction):
+    @staticmethod
+    def _parse_channel(guild: discord.Guild, raw: str) -> int | None:
+        raw = raw.strip().lstrip("<#").rstrip(">")
+        if not raw:
+            return None
+        try:
+            ch = guild.get_channel(int(raw))
+        except ValueError:
+            return None
+        return ch.id if isinstance(ch, discord.TextChannel) else None
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
         guild = interaction.guild
-        cfg = _cfg(self._bot, guild.id)
-        def parse(raw: str):
-            raw = raw.strip().lstrip("<#").rstrip(">")
-            return int(raw) if raw.isdigit() else None
-        cfg["clone_channel_id"] = parse(self.clone_ch.value)
-        cfg["log_channel_id"] = parse(self.log_ch.value)
-        _save(self._bot)
-        embed = await build_panel(guild, self._bot, {})
-        await interaction.edit_original_response(embed=embed, view=ConfigView(self._bot, self._owner_id, self._module_slug))
+        cfg   = _cfg(self._bot, guild.id)
 
-async def _wait_for_set_roles(interaction: discord.Interaction, bot, owner_id: int, module_slug: str):
-    guild = interaction.guild
-    prompt = await interaction.channel.send(embed=discord.Embed(description="Mencione os cargos autorizados a administrar o FarmCall, ou digite `cancelar`.", color=0x2B2D31))
+        cfg["farmcall_channel_id"] = self._parse_channel(guild, self.painel_ch.value)
+        cfg["log_channel_id"]      = self._parse_channel(guild, self.log_ch.value)
+        _save(self._bot)
+        log.info("[FarmCall] Canais atualizados por %s em guild %s", interaction.user.id, guild.id)
+
+        embed = await build_panel(guild, self._bot, {})
+        await interaction.edit_original_response(
+            embed=embed, view=ConfigView(self._bot, self._owner_id, self._module_slug)
+        )
+
+
+# ===========================================================================
+# wait_for para definir cargos
+# ===========================================================================
+async def _wait_for_set_roles(interaction: discord.Interaction, bot, owner_id: int, module_slug: str) -> None:
+    guild   = interaction.guild
+    channel = interaction.channel
+
+    prompt = discord.Embed(
+        description=(
+            "Mencione o(s) cargo(s) autorizado(s) a usar o FarmCall "
+            "(pode mencionar vários), ou `cancelar` para sair.\n"
+            "-# Isso substitui a lista de cargos atual."
+        ),
+        color=0x2B2D31,
+    )
+    prompt_msg = await channel.send(embed=prompt)
+
+    def check(m: discord.Message) -> bool:
+        return m.author.id == owner_id and m.channel.id == channel.id
+
     try:
-        msg = await bot.wait_for("message", check=lambda m: m.author.id == owner_id and m.channel.id == interaction.channel.id, timeout=60.0)
+        msg: discord.Message = await bot.wait_for("message", check=check, timeout=60.0)
     except TimeoutError:
-        return await prompt.delete()
-    
-    await prompt.delete()
-    try: await msg.delete()
-    except: pass
-    
-    if msg.content.strip().lower() == "cancelar": return
+        await prompt_msg.delete()
+        return
+    except Exception:
+        await prompt_msg.delete()
+        return
+
+    await prompt_msg.delete()
+    try:
+        await msg.delete()
+    except discord.HTTPException:
+        pass
+
+    if msg.content.strip().lower() == "cancelar":
+        return
+
     mentioned = [r.id for r in msg.role_mentions]
+    if not mentioned:
+        err = discord.Embed(description="Nenhum cargo mencionado.", color=0x2B2D31)
+        await channel.send(embed=err, delete_after=5)
+        return
+
     cfg = _cfg(bot, guild.id)
     cfg["staff_role_ids"] = mentioned
     _save(bot)
+    log.info("[FarmCall] Cargos atualizados por %s em guild %s: %s", owner_id, guild.id, mentioned)
+
     embed = await build_panel(guild, bot, {})
     await interaction.edit_original_response(embed=embed, view=ConfigView(bot, owner_id, module_slug))
 
-class _BtnEnviarMenu(discord.ui.Button):
-    def __init__(self, bot, owner_id: int):
-        super().__init__(label="Enviar Menu no Canal", style=discord.ButtonStyle.success, row=2)
-        self.bot = bot
-        self.owner_id = owner_id
 
-    async def callback(self, interaction: discord.Interaction):
-        if interaction.user.id != self.owner_id: return
-        cfg = _cfg(self.bot, interaction.guild_id)
-        ch_id = cfg.get("clone_channel_id")
-        channel = interaction.guild.get_channel(ch_id) if ch_id else None
-        
-        if not channel:
-            return await interaction.response.send_message("❌ Defina o Canal primeiro em 'Setar Canais'.", ephemeral=True)
-            
-        embed_cfg = cfg.get("embed_cfg", {})
+# ===========================================================================
+# Editor de Embed
+# ===========================================================================
+class EmbedBuilderView(discord.ui.View):
+    def __init__(self, bot, owner_id: int, module_slug: str, embed_cfg: dict) -> None:
+        super().__init__(timeout=600)
+        self.bot         = bot
+        self.owner_id    = owner_id
+        self.module_slug = module_slug
+        self.embed_cfg   = embed_cfg
+        self._add_items()
+
+    def _add_items(self) -> None:
+        self.add_item(_BtnDefinirTitulo(self))
+        self.add_item(_BtnDefinirDescricao(self))
+        self.add_item(_BtnDefinirImagem(self))
+        self.add_item(_BtnDefinirImagemCanto(self))
+        self.add_item(_BtnEnviarEmbed(self))
+        self.add_item(_BtnVoltarBuilder(self))
+
+    def rebuild(self) -> None:
+        self.clear_items()
+        self._add_items()
+
+    def build_preview_embed(self, guild: discord.Guild) -> discord.Embed:
+        cfg = self.embed_cfg
         embed = discord.Embed(
-            title=embed_cfg.get("title", "Farm Call 24/7"),
-            description=embed_cfg.get("description", "Mantenha suas contas conectadas 24/7."),
-            color=embed_cfg.get("color", 0xE6007A)
+            title=cfg.get("title") or "Farm call",
+            description=cfg.get("description") or "",
+            color=cfg.get("color", 0xE6007A),
         )
-        if embed_cfg.get("image_url"): embed.set_image(url=embed_cfg["image_url"])
-        if embed_cfg.get("corner_image_url"): embed.set_thumbnail(url=embed_cfg["corner_image_url"])
-        
-        await channel.send(embed=embed, view=FarmMenuView(self.bot))
-        await interaction.response.send_message(f"✅ Menu enviado com sucesso no canal {channel.mention}!", ephemeral=True)
+        if cfg.get("image_url"):
+            embed.set_image(url=cfg["image_url"])
+        if cfg.get("corner_image_url"):
+            embed.set_thumbnail(url=cfg["corner_image_url"])
+        embed.set_footer(text=f"{guild.name} ©", icon_url=guild.icon.url if guild.icon else None)
+        return embed
+
+
+async def _refresh_builder(interaction: discord.Interaction, builder: EmbedBuilderView) -> None:
+    builder.rebuild()
+    embed = builder.build_preview_embed(interaction.guild)
+    if not interaction.response.is_done():
+        await interaction.response.edit_message(embed=embed, view=builder)
+    else:
+        await interaction.edit_original_response(embed=embed, view=builder)
+
+
+class _TituloModal(discord.ui.Modal, title="Definir Título"):
+    titulo = discord.ui.TextInput(label="Título do embed", max_length=256, required=True)
+
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__()
+        self.builder = builder
+        self.titulo.default = builder.embed_cfg.get("title", "")
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        self.builder.embed_cfg["title"] = self.titulo.value
+        await _refresh_builder(interaction, self.builder)
+
+
+class _DescricaoModal(discord.ui.Modal, title="Definir Descrição"):
+    descricao = discord.ui.TextInput(
+        label="Descrição do embed", style=discord.TextStyle.paragraph,
+        max_length=2000, required=True,
+    )
+
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__()
+        self.builder = builder
+        self.descricao.default = builder.embed_cfg.get("description", "")
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        self.builder.embed_cfg["description"] = self.descricao.value
+        await _refresh_builder(interaction, self.builder)
+
+
+class _ImagemModal(discord.ui.Modal, title="Definir Imagem"):
+    url = discord.ui.TextInput(
+        label="URL da imagem principal (banner)", required=False, max_length=512,
+        placeholder="https://exemplo.com/banner.png",
+    )
+
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__()
+        self.builder = builder
+        self.url.default = builder.embed_cfg.get("image_url", "")
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        self.builder.embed_cfg["image_url"] = self.url.value.strip()
+        await _refresh_builder(interaction, self.builder)
+
+
+class _ImagemCantoModal(discord.ui.Modal, title="Definir Imagem de Canto"):
+    url = discord.ui.TextInput(
+        label="URL da imagem de canto (thumbnail)", required=False, max_length=512,
+        placeholder="https://exemplo.com/logo.png",
+    )
+
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__()
+        self.builder = builder
+        self.url.default = builder.embed_cfg.get("corner_image_url", "")
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        self.builder.embed_cfg["corner_image_url"] = self.url.value.strip()
+        await _refresh_builder(interaction, self.builder)
+
+
+class _BtnDefinirTitulo(discord.ui.Button):
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__(label="Definir Título", style=discord.ButtonStyle.primary, row=0)
+        self.builder = builder
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self.builder.owner_id):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.send_modal(_TituloModal(self.builder))
+
+
+class _BtnDefinirDescricao(discord.ui.Button):
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__(label="Definir Descrição", style=discord.ButtonStyle.primary, row=0)
+        self.builder = builder
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self.builder.owner_id):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.send_modal(_DescricaoModal(self.builder))
+
+
+class _BtnDefinirImagem(discord.ui.Button):
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__(label="Definir Imagem", style=discord.ButtonStyle.primary, row=0)
+        self.builder = builder
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self.builder.owner_id):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.send_modal(_ImagemModal(self.builder))
+
+
+class _BtnDefinirImagemCanto(discord.ui.Button):
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__(label="Definir Imagem de Canto", style=discord.ButtonStyle.primary, row=1)
+        self.builder = builder
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self.builder.owner_id):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.send_modal(_ImagemCantoModal(self.builder))
+
+
+class _BtnEnviarEmbed(discord.ui.Button):
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__(label="Enviar", style=discord.ButtonStyle.success, row=1)
+        self.builder = builder
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self.builder.owner_id):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=False)
+
+        cfg = _cfg(self.builder.bot, interaction.guild_id)
+        cfg["embed_cfg"] = copy.deepcopy(self.builder.embed_cfg)
+        _save(self.builder.bot)
+
+        ch_id   = cfg.get("farmcall_channel_id")
+        channel = interaction.guild.get_channel(ch_id) if ch_id else None
+        if not isinstance(channel, discord.TextChannel):
+            await interaction.followup.send(
+                "Defina o Canal do Painel (em Setar Canais) antes de enviar.", ephemeral=True
+            )
+            return
+
+        embed = self.builder.build_preview_embed(interaction.guild)
+        view  = FarmCallMenuView(self.builder.bot)
+
+        try:
+            async for old in channel.history(limit=20):
+                if old.author == interaction.guild.me:
+                    await old.delete()
+                    break
+        except discord.HTTPException:
+            pass
+
+        await channel.send(embed=embed, view=view)
+        await interaction.followup.send(f"Embed enviado em {channel.mention}.", ephemeral=True)
+
+
+class _BtnVoltarBuilder(discord.ui.Button):
+    def __init__(self, builder: EmbedBuilderView) -> None:
+        super().__init__(label="Voltar", style=discord.ButtonStyle.secondary, row=2)
+        self.builder = builder
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self.builder.owner_id):
+            await interaction.response.send_message("Sem permissão.", ephemeral=True)
+            return
+        embed = await build_panel(interaction.guild, self.builder.bot, {})
+        view  = ConfigView(self.builder.bot, self.builder.owner_id, self.builder.module_slug)
+        await interaction.response.edit_message(embed=embed, view=view)
+
+
+# ===========================================================================
+# FLUXO DE INICIAR FARMCALL — DROPDOWN DE SERVIDORES E CANAIS
+# ===========================================================================
+
+class _ContaModal(discord.ui.Modal, title="Configurar Conta"):
+    token = discord.ui.TextInput(
+        label="Token do Discord", required=True, max_length=200,
+        placeholder="Cole seu token de usuário do Discord aqui",
+    )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        token_val = self.token.value.strip()
+        bot = interaction.client
+        user_id = str(interaction.user.id)
+
+        # Responder imediatamente para não expirar o interaction
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        # Validar token via HTTP REST
+        valido, erro = await _validate_token_async(token_val)
+        if not valido:
+            await interaction.edit_original_response(
+                content=f"❌ Token inválido. {erro or 'Verifique se o token está correto.'}"
+            )
+            return
+
+        # Salvar token no cache temporário (memória apenas, nunca em disco)
+        _token_cache[user_id] = token_val
+
+        cfg = _cfg(bot, interaction.guild_id)
+        cfg["accounts"][user_id] = {
+            "token_mask": _mask_token(token_val),
+            "status": "Configurada",
+        }
+        _save(bot)
+        log.info("[FarmCall] Conta configurada por %s", interaction.user.id)
+
+        await _send_log(
+            bot, interaction.guild_id,
+            f"✅ **Conta Configurada**\nUsuário: {interaction.user.mention}",
+            "success"
+        )
+
+        await interaction.edit_original_response(
+            content="✅ Conta configurada com sucesso!\n"
+
+                    "-# Seu token foi validado e está pronto para uso."
+        )
+
+
+# ===========================================================================
+# VIEW DE SELEÇÃO DE SERVIDOR
+# ===========================================================================
+
+class _GuildSelect(discord.ui.Select):
+    def __init__(self, guilds: list[dict]) -> None:
+        options = []
+        for g in guilds[:25]:  # Discord limita a 25 opções
+            icon = "🖥️"
+            options.append(discord.SelectOption(
+                label=g["name"][:100],
+                value=g["id"],
+                description=f"ID: {g['id']}",
+                emoji=icon,
+            ))
+
+        super().__init__(
+            placeholder="Selecione um servidor...",
+            options=options,
+            custom_id="farmcall:guild_select",
+            min_values=1,
+            max_values=1,
+        )
+        self.guilds = guilds
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        guild_id = self.values[0]
+        user_id = str(interaction.user.id)
+        token = _token_cache.get(user_id)
+
+        if not token:
+            await interaction.response.send_message(
+                "❌ Token não encontrado. Configure sua conta novamente.", ephemeral=True
+            )
+            return
+
+        # Buscar nome do servidor selecionado
+        guild_name = "Servidor"
+        for g in self.guilds:
+            if g["id"] == guild_id:
+                guild_name = g["name"]
+                break
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        # Buscar canais de voz do servidor via API REST
+        channels, erro = await _fetch_voice_channels(token, guild_id)
+
+        if erro:
+            await interaction.edit_original_response(
+                content=f"❌ Erro ao buscar canais de voz: {erro}"
+            )
+            return
+
+        if not channels:
+            await interaction.edit_original_response(
+                content="❌ Nenhum canal de voz encontrado neste servidor."
+            )
+            return
+
+        # Salvar no cache
+        _user_voice_channels_cache[f"{user_id}:{guild_id}"] = channels
+
+        # Mostrar dropdown de canais de voz
+        view = discord.ui.View(timeout=180)
+        view.add_item(_VoiceChannelSelect(guild_id, guild_name, channels))
+
+        embed = discord.Embed(
+            title="📢 Selecione o Canal de Voz",
+            description=f"Servidor: **{guild_name}**"
+
+            "Escolha um canal de voz abaixo:",
+            color=0x2B2D31,
+        )
+        embed.set_footer(text=_now_str())
+
+        await interaction.edit_original_response(embed=embed, view=view, content=None)
+
+
+class _GuildSelectView(discord.ui.View):
+    def __init__(self, guilds: list[dict]) -> None:
+        super().__init__(timeout=180)
+        self.add_item(_GuildSelect(guilds))
+
+
+# ===========================================================================
+# VIEW DE SELEÇÃO DE CANAL DE VOZ
+# ===========================================================================
+
+class _VoiceChannelSelect(discord.ui.Select):
+    def __init__(self, guild_id: str, guild_name: str, channels: list[dict]) -> None:
+        options = []
+        for ch in channels[:25]:
+            options.append(discord.SelectOption(
+                label=ch["name"][:100],
+                value=ch["id"],
+                description=f"ID: {ch['id']}",
+                emoji="🔊",
+            ))
+
+        super().__init__(
+            placeholder="Selecione um canal de voz...",
+            options=options,
+            custom_id="farmcall:voice_select",
+            min_values=1,
+            max_values=1,
+        )
+        self.guild_id = guild_id
+        self.guild_name = guild_name
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        channel_id = self.values[0]
+        user_id = str(interaction.user.id)
+
+        # Buscar nome do canal
+        channel_name = "Canal"
+        cache_key = f"{user_id}:{self.guild_id}"
+        for ch in _user_voice_channels_cache.get(cache_key, []):
+            if ch["id"] == channel_id:
+                channel_name = ch["name"]
+                break
+
+        # Mostrar opções de mute
+        embed = discord.Embed(
+            title="🔇 Configuração de Áudio",
+            description=(
+                f"Servidor: **{self.guild_name}**"
+
+                f"Canal: **{channel_name}**"
+
+
+                f"Deseja entrar na call mutado ou desmutado?"
+            ),
+            color=0x2B2D31,
+        )
+        embed.set_footer(text=_now_str())
+
+        view = _MuteConfirmView(
+            guild_id=self.guild_id,
+            guild_name=self.guild_name,
+            channel_id=channel_id,
+            channel_name=channel_name,
+        )
+
+        await interaction.response.edit_message(embed=embed, view=view)
+
+
+# ===========================================================================
+# VIEW DE CONFIRMAÇÃO MUTADO/DESMUTADO
+# ===========================================================================
+
+class _MuteConfirmView(discord.ui.View):
+    def __init__(self, guild_id: str, guild_name: str, channel_id: str, channel_name: str) -> None:
+        super().__init__(timeout=180)
+        self.guild_id = guild_id
+        self.guild_name = guild_name
+        self.channel_id = channel_id
+        self.channel_name = channel_name
+
+    async def _confirmar(self, interaction: discord.Interaction, mutado: bool) -> None:
+        bot = interaction.client
+        user_id = str(interaction.user.id)
+
+        cfg = _cfg(bot, interaction.guild_id)
+        if cfg.get("server_lock_enabled", False) and str(self.guild_id) != str(interaction.guild_id):
+            await interaction.response.send_message(
+                "🛑 A trava de servidor está ativa. Só é permitido farmar no servidor atual.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        status = await hook_iniciar_farmcall(
+            guild_id=interaction.guild_id,
+            user_id=interaction.user.id,
+            guild_id_target=self.guild_id,
+            channel_id=self.channel_id,
+            mutado=mutado,
+        )
+
+        cfg = _cfg(bot, interaction.guild_id)
+        cfg["sessions"][user_id] = {
+            "server": self.guild_name,
+            "server_id": self.guild_id,
+            "channel": self.channel_name,
+            "channel_id": self.channel_id,
+            "muted": mutado,
+            "status": status,
+            "updated_at": _now_str(),
+        }
+        _save(bot)
+        log.info(
+            "[FarmCall] Sessão iniciada por %s: servidor=%s canal=%s mutado=%s status=%s",
+            interaction.user.id, self.guild_name, self.channel_name, mutado, status,
+        )
+
+        log_level = "success" if status == "Conectada" else "warning"
+        await _send_log(
+            bot,
+            interaction.guild_id,
+            (
+                f"{'🟢' if status == 'Conectada' else '🟡'} **Farm Call**\n"
+                f"════════════════════════════\n\n"
+
+                f"**Conectou ao canal:** `{self.channel_name}`\n"
+                f"**Status:** **{status}**\n"
+                f"**Estado:** {'Mutado' if mutado else 'Desmutado'}\n\n"
+
+                f"**MEMBRO**\n"
+                f"┌ Nome: {interaction.user.mention}\n"
+                f"└ ID: `{interaction.user.id}`\n\n"
+
+                f"**CONTA**\n"
+                f"┌ Servidor: **{self.guild_name}**\n"
+                f"└ Canal: **{self.channel_name}**\n\n"
+
+                f"**DATA**\n"
+                f"└ {_now_str()}"
+            ),
+            log_level,
+            user=interaction.user,
+        )
+
+        icon = _STATUS_ICONS.get(status, "⚪")
+        embed = discord.Embed(
+            title="✅ FarmCall iniciado com sucesso" if status == "Conectada" else "⚠️ FarmCall — Atenção",
+            description=(
+                f"Servidor: **{self.guild_name}**"
+                f"Canal: **{self.channel_name}**"
+                f"Estado: **{'🔇 Mutada' if mutado else '🔊 Com microfone ligado'}**"
+                f"Status: {icon} **{status}**"
+            ),
+            color=0x2B2D31,
+        )
+        if status == "Erro":
+            conn = _farmcall_manager.get_connection(interaction.guild_id, interaction.user.id)
+            if conn and conn.get_error():
+                embed.add_field(name="❌ Erro", value=conn.get_error(), inline=False)
+
+        embed.set_footer(text=_now_str())
+        await interaction.edit_original_response(embed=embed, view=None, content=None)
+
+    @discord.ui.button(label="🔇 Mutado", style=discord.ButtonStyle.success)
+    async def mutado(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self._confirmar(interaction, mutado=True)
+
+    @discord.ui.button(label="🔊 Desmutado", style=discord.ButtonStyle.secondary)
+    async def desmutado(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self._confirmar(interaction, mutado=False)
+
+
+# ===========================================================================
+# VIEW PRINCIPAL DO MENU FARMCALL
+# ===========================================================================
+
+class _FarmCallSelect(discord.ui.Select):
+    def __init__(self) -> None:
+        options = [
+            discord.SelectOption(label=label, description=desc, value=value)
+            for label, desc, value in _MENU_OPTIONS
+        ]
+        super().__init__(
+            placeholder="Selecione uma opção",
+            options=options,
+            custom_id="farmcall:menu",
+            min_values=1,
+            max_values=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        value = self.values[0]
+        bot   = interaction.client
+        cfg   = _cfg(bot, interaction.guild_id)
+        user_id = str(interaction.user.id)
+
+        if value == "configurar_conta":
+            await interaction.response.send_modal(_ContaModal())
+            return
+
+        if value == "iniciar_farmcall":
+            if user_id not in cfg["accounts"]:
+                await interaction.response.send_message(
+                    "Configure sua conta primeiro usando a opção **Configurar conta**.",
+                    ephemeral=True,
+                )
+                return
+
+            token = _token_cache.get(user_id)
+            if not token:
+                await interaction.response.send_message(
+                    "❌ Token não encontrado no cache. Configure sua conta novamente.", ephemeral=True
+                )
+                return
+
+            # Responder imediatamente e buscar servidores via Gateway
+            await interaction.response.defer(ephemeral=True, thinking=True)
+
+            guilds, erro = await _fetch_user_guilds(token)
+
+            if erro:
+                await interaction.edit_original_response(
+                    content=f"❌ Erro ao buscar servidores: {erro}"
+                )
+                return
+
+            if not guilds:
+                await interaction.edit_original_response(
+                    content="❌ Nenhum servidor encontrado. Verifique se o token está correto."
+                )
+                return
+
+            # Salvar no cache
+            _user_guilds_cache[user_id] = {
+                "guilds": guilds,
+                "fetched_at": datetime.now(timezone.utc),
+            }
+
+            allowed_guilds = guilds
+            if cfg.get("server_lock_enabled", False):
+                current_guild_id = str(interaction.guild_id)
+                allowed_guilds = [g for g in guilds if str(g.get("id")) == current_guild_id]
+                if not allowed_guilds:
+                    await interaction.edit_original_response(
+                        content="🛑 A trava de servidor está ativa e só é permitido usar o servidor atual.",
+                        embed=None,
+                        view=None,
+                    )
+                    return
+
+            # Mostrar dropdown de servidores
+            view = _GuildSelectView(allowed_guilds)
+            embed = discord.Embed(
+                title="🖥️ Selecione o Servidor",
+                description=f"Encontrados **{len(guilds)}** servidores. Escolha um abaixo:",
+                color=0x2B2D31,
+            )
+            embed.set_footer(text=_now_str())
+
+            await interaction.edit_original_response(embed=embed, view=view, content=None)
+            return
+
+        if value == "parar_farmcall":
+            session = cfg["sessions"].get(user_id)
+            if not session or session.get("status") == "Desconectada":
+                await interaction.response.send_message(
+                    "Você não tem nenhuma sessão de FarmCall ativa.", ephemeral=True
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            status = await hook_parar_farmcall(guild_id=interaction.guild_id, user_id=interaction.user.id)
+            session["status"] = status
+            session["updated_at"] = _now_str()
+            _save(bot)
+            log.info("[FarmCall] Sessão parada por %s (status=%s)", interaction.user.id, status)
+
+            await _send_log(
+                bot, interaction.guild_id,
+                f"🔴 **FarmCall Parado**"
+                f"Usuário: {interaction.user.mention}"
+                f"Status: {status}",
+                "warning"
+            )
+
+            icon = _STATUS_ICONS.get(status, "⚪")
+            await interaction.edit_original_response(
+                content=f"FarmCall parado. Status: {icon} {status}",
+                embed=None, view=None
+            )
+            return
+
+        if value == "ver_status":
+            session = cfg["sessions"].get(user_id)
+            if not session:
+                await interaction.response.send_message(
+                    "Você ainda não iniciou nenhum FarmCall.", ephemeral=True
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True)
+
+            status_atualizado = await hook_checar_status(
+                guild_id=interaction.guild_id,
+                user_id=interaction.user.id,
+                status_atual=session["status"],
+            )
+            if status_atualizado != session["status"]:
+                session["status"] = status_atualizado
+                session["updated_at"] = _now_str()
+                _save(bot)
+
+            icon = _STATUS_ICONS.get(session["status"], "⚪")
+            embed = discord.Embed(title="📊 Status do seu FarmCall", color=0x2B2D31)
+            embed.add_field(name="Servidor", value=session["server"], inline=True)
+            embed.add_field(name="Canal", value=session["channel"], inline=True)
+            embed.add_field(name="Mutado", value="Sim" if session["muted"] else "Não", inline=True)
+            embed.add_field(name="Estado", value=f"{icon} {session['status']}", inline=True)
+
+            # Adicionar tempo conectado
+            conn = _farmcall_manager.get_connection(interaction.guild_id, interaction.user.id)
+            if conn:
+                duration = conn.get_duration()
+                if duration:
+                    embed.add_field(name="⏱️ Tempo Conectado", value=duration, inline=False)
+
+            embed.set_footer(text=f"Atualizado em {session['updated_at']}")
+            await interaction.followup.send(embed=embed, ephemeral=True)
+            return
+
+
+class _BtnTravaServidorMenu(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(
+            label="Trava Servidor",
+            style=discord.ButtonStyle.secondary,
+            row=1,
+            custom_id="farmcall:trava_servidor",
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = interaction.client
+        guild_id = interaction.guild_id
+        if not guild_id:
+            await interaction.response.send_message("Essa opção só funciona em servidores.", ephemeral=True)
+            return
+
+        if not (interaction.user.id == interaction.guild.owner_id or interaction.user.guild_permissions.manage_guild):
+            await interaction.response.send_message("Apenas um administrador pode alterar a trava de servidor.", ephemeral=True)
+            return
+
+        cfg = _cfg(bot, guild_id)
+        cfg["server_lock_enabled"] = not bool(cfg.get("server_lock_enabled", False))
+        _save(bot)
+
+        estado = "ativada" if cfg["server_lock_enabled"] else "desativada"
+        await interaction.response.send_message(
+            f"✅ Trava de servidor {estado} para este servidor.",
+            ephemeral=True,
+        )
+
+
+class FarmCallMenuView(discord.ui.View):
+    """View persistente do embed final."""
+
+    def __init__(self, bot) -> None:
+        super().__init__(timeout=None)
+        self._bot = bot
+        self.add_item(_FarmCallSelect())
+        self.add_item(_BtnTravaServidorMenu())
+
+
+# ===========================================================================
+# ConfigView
+# ===========================================================================
+class _BtnSetarCanais(discord.ui.Button):
+    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
+        super().__init__(label="Setar Canais", style=discord.ButtonStyle.secondary, row=1)
+        self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug; self._cfg = cfg
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self._owner_id):
+            await interaction.response.send_message("Apenas o dono desta sessão pode interagir.", ephemeral=True)
+            return
+        await interaction.response.send_modal(_CanaisModal(self._bot, self._owner_id, self._module_slug, self._cfg))
+
+
+class _BtnSetarCargos(discord.ui.Button):
+    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
+        super().__init__(label="Setar Cargos", style=discord.ButtonStyle.secondary, row=1)
+        self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug; self._cfg = cfg
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self._owner_id):
+            await interaction.response.send_message("Apenas o dono desta sessão pode interagir.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=False)
+        await _wait_for_set_roles(interaction, self._bot, self._owner_id, self._module_slug)
+
+
+class _BtnTravaServidor(discord.ui.Button):
+    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
+        enabled = bool(cfg.get("server_lock_enabled", False))
+        super().__init__(
+            label=f"Trava Servidor: {'Ativa' if enabled else 'Desativada'}",
+            style=discord.ButtonStyle.success if enabled else discord.ButtonStyle.secondary,
+            row=1,
+        )
+        self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug; self._cfg = cfg
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self._owner_id):
+            await interaction.response.send_message("Apenas o dono desta sessão pode interagir.", ephemeral=True)
+            return
+        cfg = _cfg(self._bot, interaction.guild_id)
+        cfg["server_lock_enabled"] = not bool(cfg.get("server_lock_enabled", False))
+        _save(self._bot)
+        await interaction.response.defer()
+        embed = await build_panel(interaction.guild, self._bot, {})
+        await interaction.edit_original_response(
+            embed=embed,
+            view=ConfigView(self._bot, self._owner_id, self._module_slug),
+        )
+
+
+class _BtnConfigurarEmbed(discord.ui.Button):
+    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
+        super().__init__(label="Configurar Embed", style=discord.ButtonStyle.primary, row=1)
+        self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug; self._cfg = cfg
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self._owner_id):
+            await interaction.response.send_message("Apenas o dono desta sessão pode interagir.", ephemeral=True)
+            return
+        cfg       = _cfg(self._bot, interaction.guild_id)
+        embed_cfg = copy.deepcopy(cfg.get("embed_cfg", {}))
+        builder   = EmbedBuilderView(self._bot, self._owner_id, self._module_slug, embed_cfg)
+        preview   = builder.build_preview_embed(interaction.guild)
+        await interaction.response.edit_message(embed=preview, view=builder)
+
+
+class _BtnResetarTudo(discord.ui.Button):
+    def __init__(self, bot, owner_id: int, module_slug: str) -> None:
+        super().__init__(label="Resetar Tudo", style=discord.ButtonStyle.danger, row=1)
+        self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not _perm_check(interaction, self._owner_id):
+            await interaction.response.send_message("Apenas o dono desta sessão pode interagir.", ephemeral=True)
+            return
+        await interaction.response.defer()
+
+        # Limpar conexões ativas desta guild
+        for key in list(_farmcall_manager._connections.keys()):
+            if key.startswith(f"{interaction.guild_id}:"):
+                await _farmcall_manager._connections[key].stop()
+                del _farmcall_manager._connections[key]
+
+        full = self._bot.get_guild_config(interaction.guild_id)
+        full[SECTION] = copy.deepcopy(DEFAULTS)
+        _save(self._bot)
+        log.info("[FarmCall] Configuração resetada por %s em guild %s", self._owner_id, interaction.guild_id)
+
+        await _send_log(
+            self._bot, interaction.guild_id,
+            f"🗑️ **Configuração Resetada**Por: <@{self._owner_id}>",
+            "warning"
+        )
+
+        embed = await build_panel(interaction.guild, self._bot, {})
+        await interaction.edit_original_response(
+            embed=embed, view=ConfigView(self._bot, self._owner_id, self._module_slug)
+        )
+
 
 class ConfigView(SectionConfigView):
-    def __init__(self, bot, owner_id: int, module_slug: str):
-        super().__init__(bot, owner_id, module_slug, section=SECTION, title=TITLE, description=DESCRIPTION, defaults=DEFAULTS)
+    def __init__(self, bot, owner_id: int, module_slug: str) -> None:
+        super().__init__(
+            bot, owner_id, module_slug,
+            section=SECTION, title=TITLE, description=DESCRIPTION, defaults=DEFAULTS,
+        )
         self._build_buttons()
 
-    def _build_buttons(self):
+    def _build_buttons(self) -> None:
         guild_id = getattr(self.bot, "_last_guild_id", None)
-        cfg = _cfg(self.bot, guild_id) if guild_id else {}
-        btn_canais = discord.ui.Button(label="Setar Canais", style=discord.ButtonStyle.secondary, row=1)
-        btn_canais.callback = lambda i: i.response.send_modal(_CanaisModal(self.bot, self.owner_id, self.module_slug, cfg))
-        btn_cargos = discord.ui.Button(label="Setar Cargos (Admin)", style=discord.ButtonStyle.secondary, row=1)
-        btn_cargos.callback = lambda i: asyncio.create_task(self._wrap_roles(i))
-        self.add_item(btn_canais)
-        self.add_item(btn_cargos)
-        self.add_item(_BtnEnviarMenu(self.bot, self.owner_id))
+        cfg: dict = {}
+        if guild_id:
+            cfg = _cfg(self.bot, guild_id)
 
-    async def _wrap_roles(self, i):
-        if i.user.id != self.owner_id: return
-        await i.response.defer()
-        await _wait_for_set_roles(i, self.bot, self.owner_id, self.module_slug)
+        self.add_item(_BtnSetarCanais(self.bot, self.owner_id, self.module_slug, cfg))
+        self.add_item(_BtnSetarCargos(self.bot, self.owner_id, self.module_slug, cfg))
+        self.add_item(_BtnTravaServidor(self.bot, self.owner_id, self.module_slug, cfg))
+        self.add_item(_BtnConfigurarEmbed(self.bot, self.owner_id, self.module_slug, cfg))
+        self.add_item(_BtnResetarTudo(self.bot, self.owner_id, self.module_slug))
+
 
 # ===========================================================================
-# Cog — Registra a view e faz o reconnect automático
+# Cog — Ciclo de vida completo
 # ===========================================================================
 class FarmCallCog(commands.Cog):
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
-    async def cog_load(self):
-        self.bot.add_view(FarmMenuView(self.bot))
-        
-        try:
-            for guild in self.bot.guilds:
-                cfg = _cfg(self.bot, guild.id)
-                sessions = cfg.get("sessions", {})
-                
-                for session_id, data in sessions.items():
-                    if data.get("active") and data.get("token"):
-                        worker = FarmWorker(self.bot, guild.id, session_id, data)
-                        ACTIVE_WORKERS[str(session_id)] = worker
-                        worker.start()
-                        log.info(f"[FarmCall] Reconectando Sessão {session_id} automaticamente.")
-        except Exception as e:
-            log.error(f"Erro ao auto-reconectar FarmCalls: {e}")
+    async def cog_load(self) -> None:
+        self.bot.add_view(FarmCallMenuView(self.bot))
+        self._monitor_loop.start()
+
+    async def cog_unload(self) -> None:
+        self._monitor_loop.cancel()
+        await _farmcall_manager.cleanup()
+
+    @tasks.loop(minutes=1)
+    async def _monitor_loop(self):
+        """Monitora todas as conexões ativas."""
+        for key, conn in list(_farmcall_manager._connections.items()):
+            try:
+                await conn.check()
+            except Exception as e:
+                log.error("[FarmCall] Erro no monitoramento de %s: %s", key, e)
+
+    @_monitor_loop.before_loop
+    async def _before_monitor(self):
+        await self.bot.wait_until_ready()
+
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(FarmCallCog(bot))

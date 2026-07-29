@@ -7,6 +7,8 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from bot.utils.bot_permissions import action_has_custom_grants, can_use_action
+
 # ─────────────────────────────────────────────────────────────
 # Registro no menu central
 # ─────────────────────────────────────────────────────────────
@@ -1554,6 +1556,14 @@ class LimpezaCog(commands.Cog):
     def _tem_permissao(self, member: discord.Member, guild_id: int) -> bool:
         if member.guild_permissions.administrator:
             return True
+        if action_has_custom_grants(self.bot, guild_id, "limpeza"):
+            return can_use_action(
+                self.bot,
+                guild_id,
+                member,
+                "limpeza",
+                default_permissions=("manage_messages",),
+            )
         cfg = _cfg(self.bot, guild_id)
         if cfg.get("block_general", False):
             return False

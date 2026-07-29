@@ -1,18 +1,22 @@
 from __future__ import annotations
 
-from discord import app_commands
 from discord.ext import commands
 
 from bot.bot import OrionBot
+from bot.utils.bot_permissions import bot_permission, bot_permission_app
 
 
 class Clean(commands.Cog):
     def __init__(self, bot: OrionBot) -> None:
         self.bot = bot
 
-    @commands.hybrid_command(name="clean", description="Remove mensagens do canal atual.")
-    @app_commands.default_permissions(manage_messages=True)
-    @commands.has_permissions(manage_messages=True)
+    @commands.hybrid_command(
+        name="clean",
+        aliases=("clear",),
+        description="Remove mensagens do canal atual.",
+    )
+    @bot_permission_app("clear", default_permissions=("manage_messages",))
+    @bot_permission("clear", default_permissions=("manage_messages",))
     async def clean(self, ctx: commands.Context[OrionBot], quantidade: int) -> None:
         if ctx.guild is None or not hasattr(ctx.channel, "purge"):
             return

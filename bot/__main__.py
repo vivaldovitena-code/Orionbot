@@ -25,7 +25,11 @@ async def main() -> None:
     intents.message_content = True
     intents.moderation = True
 
-    bot = OrionBot(command_prefix=get_prefix, intents=intents)
+    bot = OrionBot(
+        command_prefix=get_prefix,
+        intents=intents,
+        help_command=None,
+    )
     async with bot:
         await bot.start(token)
 

@@ -11,6 +11,7 @@ import discord
 from discord.ext import commands
 
 from bot import constants
+from bot.utils.bot_permissions import BotPermissionError
 
 log = logging.getLogger(__name__)
 
@@ -234,11 +235,17 @@ class OrionBot(commands.Bot):
     async def on_command_error(self, ctx: commands.Context[OrionBot], error: commands.CommandError) -> None:
         if isinstance(error, commands.CommandNotFound):
             return
-        if isinstance(error, commands.MissingPermissions):
-            if ctx.interaction:
-                await ctx.send("Voce nao tem permissao para usar este comando.", ephemeral=True)
-            else:
-                await ctx.send("Voce nao tem permissao para usar este comando.")
+        if isinstance(error, (commands.MissingPermissions, BotPermissionError)):
+            try:
+                if ctx.interaction:
+                    await ctx.send("Voce nao tem permissao para usar este comando.", ephemeral=True)
+                else:
+                    await ctx.send("Voce nao tem permissao para usar este comando.")
+            except discord.NotFound:
+                log.warning("Interacao expirada ao responder erro de permissao.")
             return
         log.exception("Erro em comando %s", ctx.command, exc_info=error)
-        await ctx.send("Ocorreu um erro ao executar o comando.")
+        try:
+            await ctx.send("Ocorreu um erro ao executar o comando.")
+        except discord.NotFound:
+            log.warning("Interacao expirada ao responder erro do comando %s.", ctx.command)

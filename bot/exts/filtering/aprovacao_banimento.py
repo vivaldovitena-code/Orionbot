@@ -48,20 +48,11 @@ def _cfg(bot, guild_id: int) -> dict:
 
 
 async def _save(bot, guild_id: int) -> None:
-    full_config = bot.get_guild_config(guild_id)
-    try:
-        result = bot.save_guild_config(guild_id, full_config)
-        if hasattr(result, "__await__"):
-            await result
-    except TypeError:
-        try:
-            result = bot.save_guild_config(guild_id)
-            if hasattr(result, "__await__"):
-                await result
-        except TypeError:
-            result = bot.save_guild_config()
-            if hasattr(result, "__await__"):
-                await result
+    # bot.save_guild_config() nao recebe argumentos: grava tudo o que estiver
+    # em bot.guild_config no disco. Como _cfg() ja escreve diretamente no
+    # dict retornado por get_guild_config() (mutacao in-place), basta chamar
+    # save_guild_config() para persistir.
+    bot.save_guild_config()
 
 
 def _info_embed(text: str, *, title: str | None = None, color: int = _COR_PAINEL) -> discord.Embed:
@@ -111,7 +102,7 @@ async def build_panel(guild: discord.Guild, bot, config: dict) -> discord.Embed:
     embed = discord.Embed(color=_COR_PAINEL)
     embed.set_author(
         name=f"{guild.name} - Sistema de Aprovacao de Banimentos",
-        icon_url=guild.icon.url if guild.icon else discord.Embed.Empty,
+        icon_url=guild.icon.url if guild.icon else None,
     )
 
     status_emoji = "\U0001f7e2" if ativado else "\U0001f534"
@@ -130,7 +121,7 @@ async def build_panel(guild: discord.Guild, bot, config: dict) -> discord.Embed:
 
     embed.set_footer(
         text=f"{guild.name} \u00a9 \u2022 Hoje as {datetime.now().strftime('%H:%M')}",
-        icon_url=guild.icon.url if guild.icon else discord.Embed.Empty,
+        icon_url=guild.icon.url if guild.icon else None,
     )
     return embed
 
@@ -465,7 +456,7 @@ def _build_pedido_embed(
     embed.add_field(name="Status", value=status_labels.get(status, status), inline=False)
     if isinstance(alvo, (discord.Member, discord.User)):
         embed.set_thumbnail(url=alvo.display_avatar.url)
-    embed.set_footer(text=guild.name, icon_url=guild.icon.url if guild.icon else discord.Embed.Empty)
+    embed.set_footer(text=guild.name, icon_url=guild.icon.url if guild.icon else None)
     return embed
 
 
@@ -554,14 +545,13 @@ class AprovacaoBanimentoCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
-    async def cog_load(self) -> None:
-        self.bot.tree.add_command(self.banir_analise)
-
-    def cog_unload(self) -> None:
-        try:
-            self.bot.tree.remove_command(self.banir_analise.name)
-        except Exception:
-            pass
+    # CORRIGIDO: nao existe mais cog_load()/cog_unload() registando/removendo
+    # manualmente "banir_analise" na tree. O discord.py ja faz isso sozinho
+    # automaticamente quando o Cog e adicionado/removido, pois o comando e
+    # definido com @app_commands.command() diretamente na classe do Cog.
+    # A chamada manual duplicada causava:
+    #   discord.app_commands.errors.CommandAlreadyRegistered:
+    #   Command 'banir-analise' already registered.
 
     @app_commands.command(name="banir-analise", description="Envia um pedido de banimento para analise")
     @app_commands.describe(membro="Membro a ser banido", motivo="Motivo do banimento")

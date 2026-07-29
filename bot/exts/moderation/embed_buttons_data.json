@@ -1,0 +1,18 @@
+{
+  "1531022560064442613": [
+    {
+      "label": "teste",
+      "type": "texto",
+      "color": "SECONDARY",
+      "emoji": "💀",
+      "response": null
+    },
+    {
+      "label": "ajuda",
+      "type": "texto",
+      "color": "SUCCESS",
+      "emoji": "<:choro:1417218341633917160>",
+      "response": "iuhhiuh"
+    }
+  ]
+}

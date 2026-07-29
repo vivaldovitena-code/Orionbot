@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import copy
+import logging
 
 import discord
 from discord.ext import commands
 from discord.http import Route
 
 from bot.utils.panels import SectionConfigView
+
+log = logging.getLogger(__name__)
 
 # ===========================================================================
 # Metadados do modulo
@@ -104,36 +107,40 @@ async def build_panel(guild: discord.Guild, bot, config: dict, *, member: discor
 
 
 class ConfigView(SectionConfigView):
+    """Este modulo nao tem nenhum botao — ao clicar em "Nick Color" no menu,
+    o unico resultado deve ser a mensagem de dica (igual ao print), sem
+    "Voltar" / "Inicio" nem qualquer outro componente."""
+
     def __init__(self, bot, owner_id: int, module_slug: str) -> None:
         super().__init__(
             bot, owner_id, module_slug,
             section=SECTION, title=TITLE, description=DESCRIPTION, defaults=DEFAULTS,
         )
-        # Nao adiciona nenhum botao extra: o SectionConfigView ja traz
-        # "Voltar" / "Inicio" por padrao, que e tudo que este modulo precisa.
+        # Remove mesmo os botoes "Voltar"/"Inicio" que o SectionConfigView
+        # adiciona por padrao — este modulo nao deve mostrar nenhum botao.
+        self.clear_items()
 
 
 # ===========================================================================
 # HTTP helpers — canal (cru) e followup ephemeral (cru, para o builder V2)
 # ===========================================================================
 
-async def _http_post_channel(bot, channel_id: int, payload: dict) -> dict:
+# ---------------------------------------------------------------------
+# ATENCAO: versao reescrita (v3) — se veres um traceback a apontar para
+# "_http_patch_followup" ou para uma linha diferente destas, o bot ainda
+# esta a correr um ficheiro/bytecode antigo (apaga __pycache__ e reinicia
+# o processo por completo, nao so um "reload" da extensao).
+# ---------------------------------------------------------------------
+
+async def _enviar_mensagem_canal(bot, channel_id: int, payload: dict) -> dict:
     route = Route("POST", "/channels/{channel_id}/messages", channel_id=channel_id)
     return await bot.http.request(route, json=payload)
 
 
-async def _http_post_followup(bot, interaction: discord.Interaction, payload: dict) -> dict:
+async def _editar_mensagem_canal(bot, channel_id: int, message_id: int, payload: dict) -> dict:
     route = Route(
-        "POST", "/webhooks/{application_id}/{interaction_token}",
-        application_id=bot.application_id, interaction_token=interaction.token,
-    )
-    return await bot.http.request(route, json=payload)
-
-
-async def _http_patch_followup(bot, interaction: discord.Interaction, message_id: int, payload: dict) -> dict:
-    route = Route(
-        "PATCH", "/webhooks/{application_id}/{interaction_token}/messages/{message_id}",
-        application_id=bot.application_id, interaction_token=interaction.token, message_id=message_id,
+        "PATCH", "/channels/{channel_id}/messages/{message_id}",
+        channel_id=channel_id, message_id=message_id,
     )
     return await bot.http.request(route, json=payload)
 
@@ -164,6 +171,26 @@ def _info_panel_v2_payload() -> dict:
 # Componentes V2 do painel de cores (preview em tempo real + mensagem final)
 # ===========================================================================
 
+def _parse_emoji_component(raw: str | None) -> dict | None:
+    """Aceita emoji unicode (ex: 'lg') ou emoji customizado do Discord colado
+    do seletor de emojis (ex: '<:nome:123456789012345678>' ou animado
+    '<a:nome:123456789012345678>') e devolve o dict no formato que a API
+    espera para o campo 'emoji' de um botao."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        pe = discord.PartialEmoji.from_str(raw)
+    except Exception:
+        return {"name": raw}
+    if pe.id:
+        comp = {"name": pe.name, "id": str(pe.id)}
+        if pe.animated:
+            comp["animated"] = True
+        return comp
+    return {"name": pe.name or raw}
+
+
 def _botao_cargo_component(nome: str, dados: dict) -> dict:
     comp: dict = {
         "type": 2,
@@ -171,8 +198,9 @@ def _botao_cargo_component(nome: str, dados: dict) -> dict:
         "label": nome.replace("_", " ").title(),
         "custom_id": f"nickcolor_pick:{nome}",
     }
-    if dados.get("emoji"):
-        comp["emoji"] = {"name": dados["emoji"]}
+    emoji_comp = _parse_emoji_component(dados.get("emoji"))
+    if emoji_comp:
+        comp["emoji"] = emoji_comp
     return comp
 
 
@@ -303,23 +331,17 @@ class PainelBuilderView(discord.ui.View):
         return interaction.user.id == self.owner_id
 
 
-async def _abrir_builder(interaction: discord.Interaction, builder: PainelBuilderView) -> None:
-    payload = _painel_payload(builder.cfg, builder)
-    data = await _http_post_followup(builder.bot, interaction, payload)
-    if data and data.get("id"):
-        try:
-            builder.message_id = int(data["id"])
-            interaction.client._connection.store_view(builder, builder.message_id)
-        except (KeyError, ValueError, AttributeError):
-            pass
-    else:
-        try:
-            await interaction.followup.send("Nao foi possivel abrir o editor. Tenta novamente.", ephemeral=True)
-        except Exception:
-            pass
+async def _sync_builder_message(interaction: discord.Interaction, builder: PainelBuilderView) -> None:
+    """Atualiza a mensagem V2 do construtor com o estado atual de builder.cfg.
 
+    Usa sempre a rota normal de mensagens do canal (/channels/{id}/messages/{id}),
+    nunca a rota de webhook de uma interacao — o construtor e aberto por um
+    comando de prefixo, entao a sua mensagem nunca pertence a nenhum webhook
+    de interacao.
 
-async def _atualizar_builder(interaction: discord.Interaction, builder: PainelBuilderView) -> None:
+    Se o PATCH falhar com "Unknown Message" (ex: alguem apagou a mensagem
+    manualmente), recria a mensagem do zero em vez de simplesmente desistir.
+    """
     builder.rebuild()
     payload = _painel_payload(builder.cfg, builder)
 
@@ -329,12 +351,27 @@ async def _atualizar_builder(interaction: discord.Interaction, builder: PainelBu
         except discord.HTTPException:
             pass
 
-    if builder.message_id:
-        await _http_patch_followup(builder.bot, interaction, builder.message_id, payload)
+    if not builder.message_id:
+        return
+
+    try:
+        await _editar_mensagem_canal(builder.bot, builder.channel.id, builder.message_id, payload)
+    except discord.NotFound:
+        # A mensagem original ja nao existe (ex: apagada manualmente) —
+        # recria-a e atualiza o ID guardado para os proximos cliques.
         try:
-            interaction.client._connection.store_view(builder, builder.message_id)
-        except Exception:
-            pass
+            data = await _enviar_mensagem_canal(builder.bot, builder.channel.id, payload)
+        except discord.HTTPException:
+            return
+        if data and data.get("id"):
+            builder.message_id = int(data["id"])
+    except discord.HTTPException:
+        return
+
+    try:
+        interaction.client._connection.store_view(builder, builder.message_id)
+    except Exception:
+        pass
 
 
 # ===========================================================================
@@ -366,7 +403,7 @@ class _AcaoSelect(discord.ui.Select):
             await interaction.response.send_modal(_TextoModal(self.builder))
         elif valor == "texto_remover":
             self.builder.cfg["texto"] = ""
-            await _atualizar_builder(interaction, self.builder)
+            await _sync_builder_message(interaction, self.builder)
         elif valor == "galeria_add":
             await interaction.response.send_modal(_GaleriaModal(self.builder))
         elif valor == "separador_add":
@@ -396,7 +433,7 @@ class _TextoModal(discord.ui.Modal, title="Editar texto do painel"):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         self.builder.cfg["texto"] = self.texto.value
-        await _atualizar_builder(interaction, self.builder)
+        await _sync_builder_message(interaction, self.builder)
 
 
 # ===========================================================================
@@ -429,7 +466,7 @@ class _GaleriaModal(discord.ui.Modal, title="Adicionar Galeria"):
             blocks[self.edit_index] = block
         else:
             blocks.append(block)
-        await _atualizar_builder(interaction, self.builder)
+        await _sync_builder_message(interaction, self.builder)
 
 
 # ===========================================================================
@@ -447,7 +484,7 @@ class _SepTipoSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         self._sv._has_line = (self.values[0] == "com_linha")
-        await self._sv._refresh(interaction)
+        await self._sv._atualizar_view_separador(interaction)
 
 
 class _SepEspacoSelect(discord.ui.Select):
@@ -461,7 +498,7 @@ class _SepEspacoSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         self._sv._spacing = int(self.values[0])
-        await self._sv._refresh(interaction)
+        await self._sv._atualizar_view_separador(interaction)
 
 
 class _SepConfirmButton(discord.ui.Button):
@@ -485,7 +522,7 @@ class _SepConfirmButton(discord.ui.Button):
             await interaction.delete_original_response()
         except discord.HTTPException:
             pass
-        await _atualizar_builder(interaction, self._sv.builder)
+        await _sync_builder_message(interaction, self._sv.builder)
 
 
 class _SepCancelButton(discord.ui.Button):
@@ -522,7 +559,7 @@ class _SeparatorView(discord.ui.View):
         self.add_item(_SepConfirmButton(self))
         self.add_item(_SepCancelButton(self))
 
-    async def _refresh(self, interaction: discord.Interaction) -> None:
+    async def _atualizar_view_separador(self, interaction: discord.Interaction) -> None:
         self._build_items()
         await interaction.response.edit_message(content="### Configurar Separador\nEscolha o tipo e o espacamento.", view=self)
 
@@ -591,7 +628,7 @@ class _ItemSubirButton(discord.ui.Button):
         if self.idx > 0:
             blocks[self.idx - 1], blocks[self.idx] = blocks[self.idx], blocks[self.idx - 1]
         await interaction.response.edit_message(content="Item movido.", view=None)
-        await _atualizar_builder(interaction, self.builder)
+        await _sync_builder_message(interaction, self.builder)
 
 
 class _ItemDescerButton(discord.ui.Button):
@@ -605,7 +642,7 @@ class _ItemDescerButton(discord.ui.Button):
         if self.idx < len(blocks) - 1:
             blocks[self.idx + 1], blocks[self.idx] = blocks[self.idx], blocks[self.idx + 1]
         await interaction.response.edit_message(content="Item movido.", view=None)
-        await _atualizar_builder(interaction, self.builder)
+        await _sync_builder_message(interaction, self.builder)
 
 
 class _ItemApagarButton(discord.ui.Button):
@@ -619,7 +656,7 @@ class _ItemApagarButton(discord.ui.Button):
         if 0 <= self.idx < len(blocks):
             blocks.pop(self.idx)
         await interaction.response.edit_message(content="Item apagado.", view=None)
-        await _atualizar_builder(interaction, self.builder)
+        await _sync_builder_message(interaction, self.builder)
 
 
 class _ItemAcoesView(discord.ui.View):
@@ -651,7 +688,10 @@ async def _abrir_itens_view(interaction: discord.Interaction, builder: PainelBui
 
 class _BotaoModal(discord.ui.Modal, title="Botao de Cargo"):
     nome = discord.ui.TextInput(label="Nome do botao (ex: cor laranja)", max_length=80, required=True)
-    emoji = discord.ui.TextInput(label="Emoji (opcional)", max_length=10, required=False, placeholder="Ex: \U0001f947")
+    emoji = discord.ui.TextInput(
+        label="Emoji (opcional, unicode ou custom)", max_length=60, required=False,
+        placeholder="Ex: \U0001f947  ou  <:nome:123456789012345678>",
+    )
     estilo = discord.ui.TextInput(
         label="Estilo: azul / cinza / verde / vermelho", max_length=10, required=False, default="cinza",
     )
@@ -680,7 +720,7 @@ class _BotaoModal(discord.ui.Modal, title="Botao de Cargo"):
             "emoji": self.emoji.value.strip() or None,
             "style": style,
         }
-        await _atualizar_builder(interaction, self.builder)
+        await _sync_builder_message(interaction, self.builder)
 
 
 class _BotaoAdicionarRoleSelect(discord.ui.RoleSelect):
@@ -736,7 +776,7 @@ class _BotaoRemoverSelect(discord.ui.Select):
             return
         self.builder.cfg["cargos_botoes"].pop(self.values[0], None)
         await interaction.response.edit_message(content="Botao removido.", view=None)
-        await _atualizar_builder(interaction, self.builder)
+        await _sync_builder_message(interaction, self.builder)
 
 
 class _BotoesGerenciarView(discord.ui.View):
@@ -780,7 +820,7 @@ class _CorModal(discord.ui.Modal, title="Definir cor do painel"):
             await interaction.response.send_message(embed=_info_embed("Cor invalida."), ephemeral=True)
             return
         self.builder.cfg["color"] = color
-        await _atualizar_builder(interaction, self.builder)
+        await _sync_builder_message(interaction, self.builder)
 
 
 # ===========================================================================
@@ -809,7 +849,7 @@ class _EnviarPainelButton(discord.ui.Button):
 
         payload = _painel_payload(cfg)
         try:
-            data = await _http_post_channel(self.builder.bot, self.builder.channel.id, payload)
+            data = await _enviar_mensagem_canal(self.builder.bot, self.builder.channel.id, payload)
         except discord.HTTPException:
             await interaction.followup.send(embed=_info_embed("Nao foi possivel enviar o painel."), ephemeral=True)
             return
@@ -834,11 +874,11 @@ class _CancelarButton(discord.ui.Button):
             return
         await interaction.response.defer()
         if self.builder.message_id:
-            payload = {
-                "components": [{"type": 17, "components": [{"type": 10, "content": "Edicao cancelada."}]}],
-                "flags": 1 << 15, "embeds": [], "attachments": [], "content": "",
-            }
-            await _http_patch_followup(self.builder.bot, interaction, self.builder.message_id, payload)
+            try:
+                msg = await self.builder.channel.fetch_message(self.builder.message_id)
+                await msg.delete()
+            except discord.HTTPException:
+                pass
 
 
 # ===========================================================================
@@ -863,7 +903,7 @@ class NickColorCog(commands.Cog):
 
         if arg is None:
             payload = _info_panel_v2_payload()
-            await _http_post_channel(self.bot, ctx.channel.id, payload)
+            await _enviar_mensagem_canal(self.bot, ctx.channel.id, payload)
             return
 
         acao = arg.lower()
@@ -914,30 +954,12 @@ class NickColorCog(commands.Cog):
     async def _abrir_construtor(self, ctx: commands.Context, canal: discord.TextChannel) -> None:
         builder = PainelBuilderView(self.bot, ctx.guild, canal, ctx.author.id)
 
-        class _FakeInteraction:
-            """Adapta o fluxo de followup (feito para Interaction) a um contexto
-            de comando de prefixo, usando o proprio webhook do bot nao se aplica
-            aqui — em vez disso enviamos a mensagem ephemeral-like diretamente
-            no canal do comando (comandos de prefixo nao tem "ephemeral" real)."""
-
         # Comandos de prefixo nao suportam mensagens ephemeral nativas — a
         # mensagem do construtor e enviada normalmente no canal onde o
         # comando foi usado, e so quem invocou o comando pode interagir com
         # os seus componentes (ver PainelBuilderView._check).
         payload = _painel_payload(builder.cfg, builder)
-        msg = await ctx.channel.send(
-            content=(
-                "*Este editor so responde a quem usou o comando. "
-                "Usa o dropdown abaixo para montar o painel.*"
-            )
-        )
-        try:
-            await ctx.guild.get_channel(ctx.channel.id)
-        except Exception:
-            pass
-
-        # Envia o preview real (Components V2) como mensagem separada.
-        data = await _http_post_channel(self.bot, ctx.channel.id, payload)
+        data = await _enviar_mensagem_canal(self.bot, ctx.channel.id, payload)
         if data and data.get("id"):
             builder.message_id = int(data["id"])
             try:
@@ -1043,3 +1065,6 @@ class NickColorCog(commands.Cog):
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(NickColorCog(bot))
+    log.info(
+        "config_nick_color (v3 - sync via _editar_mensagem_canal, sem webhook followup) carregado com sucesso."
+    )

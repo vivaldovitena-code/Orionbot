@@ -4,7 +4,7 @@ import importlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Union
 
 import discord
 from discord import app_commands
@@ -12,6 +12,11 @@ from discord.ext import commands
 
 from bot import constants
 from bot.bot import OrionBot
+from bot.utils.bot_permissions import (
+    bot_permission,
+    get_action_config,
+    save_action_config,
+)
 
 log = logging.getLogger(__name__)
 
@@ -641,6 +646,299 @@ def build_module_embed(
 
 
 # ╔══════════════════════════════════════════════════════════════╗
+# ║            PAINEL DE PERMISSOES DO !PERM                     ║
+# ╚══════════════════════════════════════════════════════════════╝
+
+
+def _build_perm_panel_embed(bot: Any, guild: discord.Guild) -> discord.Embed:
+    """Constrói o embed do painel de gerenciamento de permissões do !menu."""
+    cfg = get_action_config(bot, guild.id, "menu")
+
+    embed = discord.Embed(
+        title="🔐 Gerenciar Permissões - !menu",
+        description=(
+            "Use os botões abaixo para gerenciar quem pode usar o comando "
+            "`!menu` e acessar o painel central de configurações do bot."
+        ),
+        color=WHITE_COLOR,
+    )
+
+    # Membros
+    user_lines: list[str] = []
+    for uid in cfg["user_ids"]:
+        m = guild.get_member(uid)
+        user_lines.append(f"• {m.mention if m else f'<@{uid}>'}")
+    embed.add_field(
+        name=f"👤 Membros autorizados ({len(cfg['user_ids'])})",
+        value="\n".join(user_lines) if user_lines else "*Nenhum membro*",
+        inline=False,
+    )
+
+    # Cargos
+    role_lines: list[str] = []
+    for rid in cfg["role_ids"]:
+        r = guild.get_role(rid)
+        role_lines.append(f"• {r.mention if r else f'<@&{rid}>'}")
+    embed.add_field(
+        name=f"👥 Cargos autorizados ({len(cfg['role_ids'])})",
+        value="\n".join(role_lines) if role_lines else "*Nenhum cargo*",
+        inline=False,
+    )
+
+    if guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+        embed.set_footer(text=guild.name, icon_url=guild.icon.url)
+    else:
+        embed.set_footer(text=guild.name)
+
+    return embed
+
+
+class PermPanelView(discord.ui.View):
+    """Painel visual com botões para gerenciar quem pode usar !menu."""
+
+    def __init__(self, bot: Any, guild: discord.Guild, owner_id: int) -> None:
+        super().__init__(timeout=300)
+        self.bot = bot
+        self.guild = guild
+        self.owner_id = owner_id
+        self._main_message: discord.Message | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.owner_id:
+            return True
+        await interaction.response.send_message(
+            "Este painel pertence a outro administrador.", ephemeral=True
+        )
+        return False
+
+    # RENOMEADO: "_refresh" colidia com o método interno do discord.py
+    # (discord.ui.View._refresh(self, components)), usado pela lib para
+    # sincronizar a view quando chega um evento MESSAGE_UPDATE do gateway.
+    # Isso causava: TypeError: PermPanelView._refresh() takes 1 positional
+    # argument but 2 were given.
+    async def refresh_panel(self) -> None:
+        """Atualiza o embed do painel principal (a mensagem fixa no canal)."""
+        if self._main_message is None:
+            return
+        embed = _build_perm_panel_embed(self.bot, self.guild)
+        try:
+            await self._main_message.edit(embed=embed, view=self)
+        except (discord.NotFound, discord.HTTPException):
+            pass
+
+    @discord.ui.button(label="Adicionar Membro", style=discord.ButtonStyle.success, row=0)
+    async def add_member_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                description="Selecione o(s) membro(s) para adicionar:",
+                color=WHITE_COLOR,
+            ),
+            view=_PermAddView(self, "member"),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Adicionar Cargo", style=discord.ButtonStyle.primary, row=0)
+    async def add_role_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                description="Selecione o(s) cargo(s) para adicionar:",
+                color=WHITE_COLOR,
+            ),
+            view=_PermAddView(self, "role"),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Listar", style=discord.ButtonStyle.secondary, row=0)
+    async def list_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        cfg = get_action_config(self.bot, self.guild.id, "menu")
+        lines: list[str] = []
+
+        lines.append(f"**👤 Membros autorizados ({len(cfg['user_ids'])}):**")
+        if cfg["user_ids"]:
+            for uid in cfg["user_ids"]:
+                m = self.guild.get_member(uid)
+                lines.append(f"  • {m.mention if m else f'<@{uid}>'}")
+        else:
+            lines.append("  *Nenhum*")
+
+        lines.append("")
+        lines.append(f"**👥 Cargos autorizados ({len(cfg['role_ids'])}):**")
+        if cfg["role_ids"]:
+            for rid in cfg["role_ids"]:
+                r = self.guild.get_role(rid)
+                lines.append(f"  • {r.mention if r else f'<@&{rid}>'}")
+        else:
+            lines.append("  *Nenhum*")
+
+        await interaction.response.send_message(
+            embed=discord.Embed(description="\n".join(lines), color=WHITE_COLOR),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Remover", style=discord.ButtonStyle.danger, row=1)
+    async def remove_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        cfg = get_action_config(self.bot, self.guild.id, "menu")
+        options: list[discord.SelectOption] = []
+
+        for uid in cfg["user_ids"]:
+            m = self.guild.get_member(uid)
+            label = m.display_name[:95] if m else f"Usuario {uid}"
+            options.append(discord.SelectOption(label=f"👤 {label}", value=f"u:{uid}"))
+
+        for rid in cfg["role_ids"]:
+            r = self.guild.get_role(rid)
+            label = r.name[:95] if r else f"Cargo {rid}"
+            options.append(discord.SelectOption(label=f"👥 {label}", value=f"r:{rid}"))
+
+        if not options:
+            await interaction.response.send_message(
+                "Nao ha membros ou cargos para remover.", ephemeral=True
+            )
+            return
+
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                description="Selecione o(s) item(ns) para remover:",
+                color=WHITE_COLOR,
+            ),
+            view=_PermRemoveView(self, options),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Fechar", style=discord.ButtonStyle.danger, row=1)
+    async def close_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.defer()
+        try:
+            await interaction.message.delete()
+        except discord.NotFound:
+            pass
+
+
+class _PermAddView(discord.ui.View):
+    """View com UserSelect ou RoleSelect para adicionar permissoes."""
+
+    def __init__(self, panel: PermPanelView, grant_type: str) -> None:
+        super().__init__(timeout=120)
+        self.panel = panel
+        if grant_type == "member":
+            self.add_item(_PermUserSelect(panel))
+        else:
+            self.add_item(_PermRoleSelect(panel))
+
+
+class _PermUserSelect(discord.ui.UserSelect):
+    # NOTA: NÃO usar "self.parent" aqui — discord.ui.Item já expõe
+    # "parent" como property somente-leitura (aponta pra View que contém
+    # o item). Atribuir a ela gera:
+    #   AttributeError: property 'parent' of '_PermUserSelect' object has no setter
+    # Por isso guardamos a referência em "self.panel" em vez disso.
+    def __init__(self, panel: PermPanelView) -> None:
+        super().__init__(placeholder="Selecione membros...", min_values=1, max_values=10)
+        self.panel = panel
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        # 1. Defer primeiro para ganhar tempo
+        await interaction.response.defer(ephemeral=True)
+
+        # 2. Salvar a config
+        cfg = get_action_config(self.panel.bot, self.panel.guild.id, "menu")
+        current = set(cfg["user_ids"])
+        new_ids = current | {u.id for u in self.values}
+        save_action_config(self.panel.bot, self.panel.guild.id, "menu", user_ids=new_ids)
+
+        # 3. Atualizar o painel principal
+        await self.panel.refresh_panel()
+
+        # 4. Mostrar sucesso na msg efémera
+        await interaction.edit_original_response(
+            embed=discord.Embed(
+                description="✅ Membro(s) adicionado(s) com sucesso!",
+                color=0x57F287,
+            ),
+            view=None,
+        )
+
+
+class _PermRoleSelect(discord.ui.RoleSelect):
+    # Mesmo motivo do _PermUserSelect: usar "panel", não "parent".
+    def __init__(self, panel: PermPanelView) -> None:
+        super().__init__(placeholder="Selecione cargos...", min_values=1, max_values=10)
+        self.panel = panel
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        cfg = get_action_config(self.panel.bot, self.panel.guild.id, "menu")
+        current = set(cfg["role_ids"])
+        new_ids = current | {r.id for r in self.values}
+        save_action_config(self.panel.bot, self.panel.guild.id, "menu", role_ids=new_ids)
+
+        await self.panel.refresh_panel()
+
+        await interaction.edit_original_response(
+            embed=discord.Embed(
+                description="✅ Cargo(s) adicionado(s) com sucesso!",
+                color=0x57F287,
+            ),
+            view=None,
+        )
+
+
+class _PermRemoveView(discord.ui.View):
+    """View com Select para remover permissoes existentes."""
+
+    def __init__(self, panel: PermPanelView, options: list[discord.SelectOption]) -> None:
+        super().__init__(timeout=120)
+        self.panel = panel
+        self.add_item(_PermRemoveSelect(panel, options))
+
+
+class _PermRemoveSelect(discord.ui.Select):
+    # Mesmo motivo do _PermUserSelect: usar "panel", não "parent".
+    def __init__(self, panel: PermPanelView, options: list[discord.SelectOption]) -> None:
+        max_v = max(len(options), 1)
+        super().__init__(
+            placeholder="Selecione para remover...",
+            min_values=1,
+            max_values=max_v,
+            options=options,
+        )
+        self.panel = panel
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        cfg = get_action_config(self.panel.bot, self.panel.guild.id, "menu")
+        current_users = set(cfg["user_ids"])
+        current_roles = set(cfg["role_ids"])
+        for value in self.values:
+            typ, _, vid = value.partition(":")
+            vid_int = int(vid)
+            if typ == "u":
+                current_users.discard(vid_int)
+            else:
+                current_roles.discard(vid_int)
+        save_action_config(
+            self.panel.bot,
+            self.panel.guild.id,
+            "menu",
+            user_ids=current_users,
+            role_ids=current_roles,
+        )
+
+        await self.panel.refresh_panel()
+
+        await interaction.edit_original_response(
+            embed=discord.Embed(
+                description="✅ Item(ns) removido(s) com sucesso!",
+                color=0x57F287,
+            ),
+            view=None,
+        )
+
+
+# ╔══════════════════════════════════════════════════════════════╗
 # ║                              COG                             ║
 # ╚══════════════════════════════════════════════════════════════╝
 
@@ -650,12 +948,47 @@ class CentralMenu(commands.Cog):
 
     @commands.hybrid_command(name="menu", description="Abre o painel central de configuracoes.")
     @app_commands.default_permissions(manage_guild=True)
-    @commands.has_permissions(manage_guild=True)
+    @bot_permission("menu")
     @commands.guild_only()
     async def menu(self, ctx: commands.Context[OrionBot]) -> None:
         embed = build_home_embed(self.bot, ctx.guild, ctx.author)
         view = MainMenuView(self.bot, ctx.author.id)
         await ctx.send(embed=embed, view=view)
+
+    @commands.command(name="perm")
+    @commands.has_permissions(administrator=True)
+    @commands.guild_only()
+    async def perm(self, ctx: commands.Context[OrionBot]) -> None:
+        """Abre o painel de gerenciamento de permissoes do !menu."""
+        embed = _build_perm_panel_embed(self.bot, ctx.guild)
+        view = PermPanelView(self.bot, ctx.guild, ctx.author.id)
+        msg = await ctx.send(embed=embed, view=view)
+        view._main_message = msg  # guarda referencia para o refresh automático
+
+    @commands.command(name="unperm")
+    @commands.has_permissions(administrator=True)
+    @commands.guild_only()
+    async def unperm(self, ctx: commands.Context[OrionBot], target: Union[discord.Member, discord.Role]) -> None:
+        """Remove um usuario ou cargo da lista de quem pode usar !menu."""
+        cfg = get_action_config(self.bot, ctx.guild.id, "menu")
+        mention = target.mention
+
+        if isinstance(target, discord.Role):
+            current_ids = set(cfg["role_ids"])
+            if target.id not in current_ids:
+                await ctx.send(f"⚠️ O cargo {mention} nao esta na lista de permissoes do `!menu`.")
+                return
+            new_ids = current_ids - {target.id}
+            save_action_config(self.bot, ctx.guild.id, "menu", role_ids=new_ids)
+            await ctx.send(f"✅ O cargo {mention} foi removido da lista de quem pode usar `!menu`.")
+        else:
+            current_ids = set(cfg["user_ids"])
+            if target.id not in current_ids:
+                await ctx.send(f"⚠️ O usuario {mention} nao esta na lista de permissoes do `!menu`.")
+                return
+            new_ids = current_ids - {target.id}
+            save_action_config(self.bot, ctx.guild.id, "menu", user_ids=new_ids)
+            await ctx.send(f"✅ O usuario {mention} foi removido da lista de quem pode usar `!menu`.")
 
 
 async def setup(bot: OrionBot) -> None:

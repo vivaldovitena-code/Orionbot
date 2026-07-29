@@ -439,5 +439,5 @@ class ConfigView(SectionConfigView):
         await self._refresh_panel(interaction)
 
 
-def setup(bot) -> None:
+async def setup(bot) -> None:
     pass

@@ -53,19 +53,61 @@ MENU_INFO = {
 }
 
 CACHE_REFRESH_SECONDS = 60
+EMBED_COLOR = 0xFFFFFF
+
+
+# ---------------------------------------------------------------------------
+# Helper de embed generico para respostas do bot
+# ---------------------------------------------------------------------------
+
+def _msg_embed(text: str, *, title: Optional[str] = None, color: int = EMBED_COLOR) -> discord.Embed:
+    """Embed simples usado para qualquer resposta de texto do bot."""
+    embed = discord.Embed(description=text, color=color)
+    if title:
+        embed.title = title
+    return embed
+
+
+def _bot_thumbnail(bot) -> Optional[str]:
+    if bot.user and bot.user.display_avatar:
+        return bot.user.display_avatar.url
+    return None
+
+
+NO_PERMISSION_EMBED_TEXT = "Voce nao tem permissao para interagir com este painel."
 
 
 # ---------------------------------------------------------------------------
 # Helpers de configuracao
+#
+# get_config_section(guild_id, section) e sincrono e devolve o dict JA
+# LIGADO a self.guild_config (via setdefault) — nao e uma copia.
+# save_guild_config() nao recebe argumentos: grava tudo o que estiver em
+# self.guild_config no disco.
+# update_config_section(guild_id, section, values) atualiza a secao com
+# "values" e chama save_guild_config() — e o metodo correto para persistir.
 # ---------------------------------------------------------------------------
 
-async def _get_config(bot, guild_id: int) -> dict:
-    section = bot.get_config_section(guild_id, SECTION, DEFAULTS)
+def _merge_defaults(section: dict) -> dict:
+    """Garante que as chaves de DEFAULTS existem no dict (in-place)."""
+    for key, value in DEFAULTS.items():
+        if key not in section:
+            section[key] = dict(value) if isinstance(value, dict) else value
     return section
 
 
+async def _get_config(bot, guild_id: int) -> dict:
+    # get_config_section e sincrono; mantemos a funcao async por compatibilidade
+    # com todos os "await _get_config(...)" espalhados pelo modulo.
+    section = bot.get_config_section(guild_id, SECTION)
+    return _merge_defaults(section)
+
+
 def _save_config(bot, guild_id: int, section_config: dict) -> None:
-    bot.save_guild_config(guild_id, SECTION, section_config)
+    # bot.save_guild_config() nao aceita argumentos. O metodo correto para
+    # gravar uma secao especifica e update_config_section, que atualiza o
+    # dict da secao e ja chama save_guild_config() internamente.
+    bot.update_config_section(guild_id, SECTION, section_config)
 
 
 def _fmt_role_mentions(guild: discord.Guild, role_ids: list[int]) -> str:
@@ -78,12 +120,18 @@ def _fmt_role_mentions(guild: discord.Guild, role_ids: list[int]) -> str:
     return ", ".join(mentions)
 
 
+def _sorted_authorized_entries(section_config: dict) -> list[tuple[int, list[int]]]:
+    """Devolve [(authorized_role_id, [managed_role_ids...]), ...] em ordem de insercao."""
+    raw = section_config.get("authorized_roles", {})
+    return [(int(role_id), list(managed_ids)) for role_id, managed_ids in raw.items()]
+
+
 # ---------------------------------------------------------------------------
 # Builder de painel
 # ---------------------------------------------------------------------------
 
 async def build_panel(guild, bot, config):
-    section_config = config.get(SECTION, DEFAULTS)
+    section_config = _merge_defaults(dict(config.get(SECTION) or {}))
 
     status = "Ativado" if section_config.get("enabled") else "Desativado"
     log_channel_id = section_config.get("log_channel_id")
@@ -131,7 +179,7 @@ async def _wait_for_role_mention(
 ) -> Optional[discord.Role]:
     """Pede ao utilizador para mencionar um cargo no chat. Aceita 'cancelar'."""
     channel = interaction.channel
-    await interaction.followup.send(prompt, ephemeral=True)
+    await interaction.followup.send(embed=_msg_embed(prompt), ephemeral=True)
 
     def check(message: discord.Message) -> bool:
         return message.author.id == interaction.user.id and message.channel.id == channel.id
@@ -139,7 +187,9 @@ async def _wait_for_role_mention(
     try:
         message = await bot.wait_for("message", check=check, timeout=timeout)
     except asyncio.TimeoutError:
-        await interaction.followup.send("Tempo esgotado. Operacao cancelada.", ephemeral=True)
+        await interaction.followup.send(
+            embed=_msg_embed("Tempo esgotado. Operacao cancelada."), ephemeral=True
+        )
         raise _WaitForCancelled
 
     try:
@@ -149,12 +199,13 @@ async def _wait_for_role_mention(
 
     content = message.content.strip()
     if content.lower() in {"cancelar", "cancel"}:
-        await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+        await interaction.followup.send(embed=_msg_embed("Operacao cancelada."), ephemeral=True)
         raise _WaitForCancelled
 
     if not message.role_mentions:
         await interaction.followup.send(
-            "Nenhum cargo mencionado. Operacao cancelada.", ephemeral=True
+            embed=_msg_embed("Nenhum cargo mencionado. Operacao cancelada."),
+            ephemeral=True,
         )
         raise _WaitForCancelled
 
@@ -167,9 +218,9 @@ async def _wait_for_role_mentions(
     prompt: str,
     timeout: int = 90,
 ) -> Optional[list[discord.Role]]:
-    """Pede ao utilizador para mencionar um ou mais cargos no chat."""
+    """Pede ao utilizador para mencionar um ou varios cargos no chat (sem limite)."""
     channel = interaction.channel
-    await interaction.followup.send(prompt, ephemeral=True)
+    await interaction.followup.send(embed=_msg_embed(prompt), ephemeral=True)
 
     def check(message: discord.Message) -> bool:
         return message.author.id == interaction.user.id and message.channel.id == channel.id
@@ -177,7 +228,9 @@ async def _wait_for_role_mentions(
     try:
         message = await bot.wait_for("message", check=check, timeout=timeout)
     except asyncio.TimeoutError:
-        await interaction.followup.send("Tempo esgotado. Operacao cancelada.", ephemeral=True)
+        await interaction.followup.send(
+            embed=_msg_embed("Tempo esgotado. Operacao cancelada."), ephemeral=True
+        )
         raise _WaitForCancelled
 
     try:
@@ -187,16 +240,152 @@ async def _wait_for_role_mentions(
 
     content = message.content.strip()
     if content.lower() in {"cancelar", "cancel"}:
-        await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+        await interaction.followup.send(embed=_msg_embed("Operacao cancelada."), ephemeral=True)
         raise _WaitForCancelled
 
     if not message.role_mentions:
         await interaction.followup.send(
-            "Nenhum cargo mencionado. Operacao cancelada.", ephemeral=True
+            embed=_msg_embed("Nenhum cargo mencionado. Operacao cancelada."),
+            ephemeral=True,
         )
         raise _WaitForCancelled
 
-    return message.role_mentions
+    # Deduplica menções repetidas, preservando a ordem em que foram mencionadas.
+    # Sem limite de quantidade de cargos.
+    unique_roles: list[discord.Role] = []
+    seen_ids: set[int] = set()
+    for role in message.role_mentions:
+        if role.id not in seen_ids:
+            seen_ids.add(role.id)
+            unique_roles.append(role)
+
+    return unique_roles
+
+
+# ---------------------------------------------------------------------------
+# View de paginacao das listas (Ver Lista / Listar Cargos)
+# ---------------------------------------------------------------------------
+
+class CargoListPaginatorView(discord.ui.View):
+    """
+    Uma pagina por cargo autorizado.
+
+    mode="simple" -> usado em "Ver Lista" (dentro de Configurar Cargos):
+        Titulo:  "Lista de Cargos - {servidor}"
+        Rodape:  "Pagina X/Y - {servidor}"
+
+    mode="full" -> usado em "Listar Cargos" (painel principal):
+        Titulo:  "Lista Completa de Cargos - {servidor}"
+        Rodape:  "Cargo X/Y - {servidor}"
+        Inclui um botao extra (verde, desativado) com a contagem total
+        de cargos autorizados configurados.
+    """
+
+    def __init__(
+        self,
+        bot,
+        owner_id: int,
+        guild: discord.Guild,
+        entries: list[tuple[int, list[int]]],
+        *,
+        mode: str = "simple",
+    ) -> None:
+        super().__init__(timeout=120)
+        self.bot = bot
+        self.owner_id = owner_id
+        self.guild = guild
+        self.entries = entries
+        self.mode = mode
+        self.page = 0
+
+        if mode != "full":
+            self.remove_item(self.contador_btn)
+
+        self._sync_buttons()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                embed=_msg_embed(NO_PERMISSION_EMBED_TEXT), ephemeral=True
+            )
+            return False
+        return True
+
+    def _sync_buttons(self) -> None:
+        total = len(self.entries)
+        last_page = max(total - 1, 0)
+        self.anterior_btn.disabled = total == 0 or self.page <= 0
+        self.proximo_btn.disabled = total == 0 or self.page >= last_page
+        if self.mode == "full":
+            self.contador_btn.label = f"{total} Cargo" if total == 1 else f"{total} Cargos"
+
+    def build_embed(self) -> discord.Embed:
+        total = len(self.entries)
+        titulo_base = "Lista de Cargos" if self.mode == "simple" else "Lista Completa de Cargos"
+        rotulo_pagina = "Pagina" if self.mode == "simple" else "Cargo"
+
+        embed = discord.Embed(title=f"{titulo_base} - {self.guild.name}", color=EMBED_COLOR)
+        thumb = _bot_thumbnail(self.bot)
+        if thumb:
+            embed.set_thumbnail(url=thumb)
+        embed.timestamp = discord.utils.utcnow()
+
+        if total == 0:
+            embed.description = "Nenhum cargo autorizado configurado."
+            embed.set_footer(text=f"{rotulo_pagina} 0/0 - {self.guild.name}")
+            return embed
+
+        self.page = max(0, min(self.page, total - 1))
+        role_id, managed_ids = self.entries[self.page]
+        role = self.guild.get_role(role_id)
+        role_mention = role.mention if role else f"Cargo removido (`{role_id}`)"
+
+        embed.add_field(name="Cargo Permissao", value=role_mention, inline=False)
+
+        if managed_ids:
+            listagem = "\n".join(
+                f"{i + 1}. {self._mention(mid)}" for i, mid in enumerate(managed_ids)
+            )
+        else:
+            listagem = "Nenhum cargo definido."
+
+        embed.add_field(
+            name=f"Cargos da lista ({len(managed_ids)} total)",
+            value=listagem,
+            inline=False,
+        )
+
+        embed.set_footer(text=f"{rotulo_pagina} {self.page + 1}/{total} - {self.guild.name}")
+        return embed
+
+    def _mention(self, role_id: int) -> str:
+        role = self.guild.get_role(role_id)
+        return role.mention if role else f"Cargo removido (`{role_id}`)"
+
+    @discord.ui.button(label="Anterior", style=discord.ButtonStyle.secondary, row=0)
+    async def anterior_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page = max(0, self.page - 1)
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    @discord.ui.button(label="Proximo", style=discord.ButtonStyle.secondary, row=0)
+    async def proximo_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        last_page = max(len(self.entries) - 1, 0)
+        self.page = min(last_page, self.page + 1)
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    @discord.ui.button(label="0 Cargos", style=discord.ButtonStyle.success, row=0, disabled=True)
+    async def contador_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        # Botao meramente informativo (desativado), mostra o total de
+        # cargos autorizados configurados no servidor.
+        pass
+
+
+async def _build_paginator(bot, guild: discord.Guild, guild_id: int, owner_id: int, *, mode: str) -> CargoListPaginatorView:
+    section_config = await _get_config(bot, guild_id)
+    entries = _sorted_authorized_entries(section_config)
+    return CargoListPaginatorView(bot, owner_id, guild, entries, mode=mode)
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +403,7 @@ class RoleConfigView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Voce nao tem permissao para interagir com este painel.",
+                embed=_msg_embed(NO_PERMISSION_EMBED_TEXT),
                 ephemeral=True,
             )
             return False
@@ -223,7 +412,7 @@ class RoleConfigView(discord.ui.View):
     def _build_embed(self, editing_role: Optional[discord.Role] = None) -> discord.Embed:
         embed = discord.Embed(
             title=f"{self.parent_view.owner_display} - Editando Cargos",
-            color=0xFFFFFF,
+            color=EMBED_COLOR,
         )
         embed.add_field(
             name="Informacoes",
@@ -238,6 +427,7 @@ class RoleConfigView(discord.ui.View):
             value=(
                 "Clique no botao adicionar cargo para adicionar um cargo"
                 " permitido ou editar a lista de um cargo permitido ja existente."
+                " Voce pode selecionar quantos cargos quiser de uma vez."
             ),
             inline=False,
         )
@@ -262,8 +452,10 @@ class RoleConfigView(discord.ui.View):
         key = str(authorized_role.id)
         if key in authorized_roles:
             await interaction.followup.send(
-                "Esse cargo ja esta na lista de cargos autorizados. Use"
-                " 'Editar Lista' para alterar os cargos que ele pode gerir.",
+                embed=_msg_embed(
+                    "Esse cargo ja esta na lista de cargos autorizados. Use"
+                    " 'Editar Lista' para alterar os cargos que ele pode gerir."
+                ),
                 ephemeral=True,
             )
             return
@@ -274,7 +466,8 @@ class RoleConfigView(discord.ui.View):
                 interaction,
                 f"Mencione agora quais cargos o cargo {authorized_role.mention}"
                 " podera adicionar/remover de outros membros (pode mencionar"
-                " varios de uma vez). Envie `cancelar` para abortar.",
+                " quantos cargos quiser de uma vez)."
+                " Envie `cancelar` para abortar.",
             )
         except _WaitForCancelled:
             return
@@ -284,10 +477,17 @@ class RoleConfigView(discord.ui.View):
         self.bot.dispatch("protecao_cargos_config_updated", self.guild_id)
 
         await interaction.followup.send(
-            f"Cargo {authorized_role.mention} adicionado com permissao para gerir:"
-            f" {_fmt_role_mentions(guild, authorized_roles[key])}",
+            embed=_msg_embed(
+                f"Cargo {authorized_role.mention} adicionado com permissao para gerir:"
+                f" {_fmt_role_mentions(guild, authorized_roles[key])}"
+            ),
             ephemeral=True,
         )
+        # Tenta atualizar o painel principal em tempo real. Como esta acao
+        # acontece dentro do sub-painel "Configurar Cargos" (mensagem
+        # diferente da do painel principal), o sucesso desta chamada depende
+        # de como update_panel() localiza a mensagem original em panels.py.
+        await self.parent_view.refresh_panel(interaction)
 
     @discord.ui.button(label="Editar Lista", style=discord.ButtonStyle.primary, row=0)
     async def edit_list(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -298,7 +498,9 @@ class RoleConfigView(discord.ui.View):
 
         if not authorized_roles:
             await interaction.followup.send(
-                "Ainda nao existem cargos autorizados. Use 'Adicionar Cargo' primeiro.",
+                embed=_msg_embed(
+                    "Ainda nao existem cargos autorizados. Use 'Adicionar Cargo' primeiro."
+                ),
                 ephemeral=True,
             )
             return
@@ -316,7 +518,7 @@ class RoleConfigView(discord.ui.View):
         key = str(target_role.id)
         if key not in authorized_roles:
             await interaction.followup.send(
-                "Esse cargo nao esta na lista de cargos autorizados.",
+                embed=_msg_embed("Esse cargo nao esta na lista de cargos autorizados."),
                 ephemeral=True,
             )
             return
@@ -327,7 +529,8 @@ class RoleConfigView(discord.ui.View):
                 interaction,
                 f"Mencione a nova lista completa de cargos que"
                 f" {target_role.mention} podera gerir (substitui a lista"
-                " atual). Envie `cancelar` para abortar.",
+                " atual, sem limite de quantidade)."
+                " Envie `cancelar` para abortar.",
             )
         except _WaitForCancelled:
             return
@@ -337,36 +540,23 @@ class RoleConfigView(discord.ui.View):
         self.bot.dispatch("protecao_cargos_config_updated", self.guild_id)
 
         await interaction.followup.send(
-            f"Lista de {target_role.mention} atualizada:"
-            f" {_fmt_role_mentions(guild, authorized_roles[key])}",
+            embed=_msg_embed(
+                f"Lista de {target_role.mention} atualizada:"
+                f" {_fmt_role_mentions(guild, authorized_roles[key])}"
+            ),
             ephemeral=True,
         )
+        await self.parent_view.refresh_panel(interaction)
 
     @discord.ui.button(label="Ver Lista", style=discord.ButtonStyle.secondary, row=0)
     async def view_list(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.defer(ephemeral=True)
-        embed = await _build_list_embed(self.bot, interaction.guild, self.guild_id)
-        await interaction.followup.send(embed=embed, ephemeral=True)
-
-
-async def _build_list_embed(bot, guild: discord.Guild, guild_id: int) -> discord.Embed:
-    section_config = await _get_config(bot, guild_id)
-    authorized_roles = section_config.get("authorized_roles", {})
-
-    embed = discord.Embed(title="Cargos Autorizados", color=0xFFFFFF)
-    if not authorized_roles:
-        embed.description = "Nenhum cargo autorizado configurado."
-        return embed
-
-    for role_id, managed_ids in authorized_roles.items():
-        role = guild.get_role(int(role_id))
-        role_name = role.mention if role else f"Cargo removido (`{role_id}`)"
-        embed.add_field(
-            name=role_name,
-            value=_fmt_role_mentions(guild, managed_ids),
-            inline=False,
+        paginator = await _build_paginator(
+            self.bot, interaction.guild, self.guild_id, self.owner_id, mode="simple"
         )
-    return embed
+        await interaction.followup.send(
+            embed=paginator.build_embed(), view=paginator, ephemeral=True
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +570,7 @@ async def _wait_for_channel_mention(
     timeout: int = 60,
 ) -> Optional[discord.TextChannel]:
     channel = interaction.channel
-    await interaction.followup.send(prompt, ephemeral=True)
+    await interaction.followup.send(embed=_msg_embed(prompt), ephemeral=True)
 
     def check(message: discord.Message) -> bool:
         return message.author.id == interaction.user.id and message.channel.id == channel.id
@@ -388,7 +578,9 @@ async def _wait_for_channel_mention(
     try:
         message = await bot.wait_for("message", check=check, timeout=timeout)
     except asyncio.TimeoutError:
-        await interaction.followup.send("Tempo esgotado. Operacao cancelada.", ephemeral=True)
+        await interaction.followup.send(
+            embed=_msg_embed("Tempo esgotado. Operacao cancelada."), ephemeral=True
+        )
         raise _WaitForCancelled
 
     try:
@@ -398,12 +590,13 @@ async def _wait_for_channel_mention(
 
     content = message.content.strip()
     if content.lower() in {"cancelar", "cancel"}:
-        await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+        await interaction.followup.send(embed=_msg_embed("Operacao cancelada."), ephemeral=True)
         raise _WaitForCancelled
 
     if not message.channel_mentions:
         await interaction.followup.send(
-            "Nenhum canal mencionado. Operacao cancelada.", ephemeral=True
+            embed=_msg_embed("Nenhum canal mencionado. Operacao cancelada."),
+            ephemeral=True,
         )
         raise _WaitForCancelled
 
@@ -419,7 +612,7 @@ class ConfirmResetView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Voce nao tem permissao para interagir com este painel.",
+                embed=_msg_embed(NO_PERMISSION_EMBED_TEXT),
                 ephemeral=True,
             )
             return False
@@ -458,6 +651,12 @@ class ConfigView(SectionConfigView):
             title=TITLE,
             description=DESCRIPTION,
             defaults=DEFAULTS,
+            # Usa o build_panel deste modulo para construir o embed sempre
+            # que o painel precisar ser redesenhado (Ativar/Desativar,
+            # Resetar, e qualquer refresh_panel() chamado por este modulo),
+            # garantindo que "Status: Ativado/Desativado", contagem de
+            # cargos e canal de logs fiquem sempre atualizados em tempo real.
+            embed_builder=build_panel,
         )
         self.owner_display = owner_display
 
@@ -485,10 +684,18 @@ class ConfigView(SectionConfigView):
         resetar.callback = self._resetar_tudo
         self.add_item(resetar)
 
+    def _remember_panel_message(self, interaction: discord.Interaction) -> None:
+        """Guarda a mensagem do painel principal para permitir refresh em
+        tempo real mesmo quando chamado a partir de um sub-painel (ex.:
+        RoleConfigView, que e uma mensagem ephemeral separada)."""
+        if interaction.message is not None:
+            self.panel_message = interaction.message
+
     async def _configurar_cargos(self, interaction: discord.Interaction) -> None:
+        self._remember_panel_message(interaction)
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Voce nao tem permissao para interagir com este painel.",
+                embed=_msg_embed(NO_PERMISSION_EMBED_TEXT),
                 ephemeral=True,
             )
             return
@@ -497,9 +704,10 @@ class ConfigView(SectionConfigView):
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
     async def _canal_logs(self, interaction: discord.Interaction) -> None:
+        self._remember_panel_message(interaction)
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Voce nao tem permissao para interagir com este painel.",
+                embed=_msg_embed(NO_PERMISSION_EMBED_TEXT),
                 ephemeral=True,
             )
             return
@@ -520,55 +728,79 @@ class ConfigView(SectionConfigView):
         self.bot.dispatch("protecao_cargos_config_updated", interaction.guild.id)
 
         await interaction.followup.send(
-            f"Canal de logs definido para {channel.mention}.", ephemeral=True
+            embed=_msg_embed(f"Canal de logs definido para {channel.mention}."),
+            ephemeral=True,
         )
         await self.refresh_panel(interaction)
 
     async def _listar_cargos(self, interaction: discord.Interaction) -> None:
+        self._remember_panel_message(interaction)
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Voce nao tem permissao para interagir com este painel.",
+                embed=_msg_embed(NO_PERMISSION_EMBED_TEXT),
                 ephemeral=True,
             )
             return
-        embed = await _build_list_embed(self.bot, interaction.guild, interaction.guild.id)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        paginator = await _build_paginator(
+            self.bot, interaction.guild, interaction.guild.id, self.owner_id, mode="full"
+        )
+        await interaction.response.send_message(
+            embed=paginator.build_embed(), view=paginator, ephemeral=True
+        )
 
     async def _resetar_tudo(self, interaction: discord.Interaction) -> None:
+        self._remember_panel_message(interaction)
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
-                "Voce nao tem permissao para interagir com este painel.",
+                embed=_msg_embed(NO_PERMISSION_EMBED_TEXT),
                 ephemeral=True,
             )
             return
 
         confirm_view = ConfirmResetView(self.owner_id)
         await interaction.response.send_message(
-            "Tem a certeza que deseja resetar toda a configuracao de"
-            " Protecao de Cargos? Esta acao e irreversivel.",
+            embed=_msg_embed(
+                "Tem a certeza que deseja resetar toda a configuracao de"
+                " Protecao de Cargos? Esta acao e irreversivel."
+            ),
             view=confirm_view,
             ephemeral=True,
         )
         await confirm_view.wait()
 
         if not confirm_view.confirmed:
-            await interaction.followup.send("Operacao cancelada.", ephemeral=True)
+            await interaction.followup.send(
+                embed=_msg_embed("Operacao cancelada."), ephemeral=True
+            )
             return
 
         _save_config(self.bot, interaction.guild.id, dict(DEFAULTS))
         self.bot.dispatch("protecao_cargos_config_updated", interaction.guild.id)
         await interaction.followup.send(
-            "Configuracao de Protecao de Cargos resetada.", ephemeral=True
+            embed=_msg_embed("Configuracao de Protecao de Cargos resetada."),
+            ephemeral=True,
         )
         await self.refresh_panel(interaction)
 
     async def refresh_panel(self, interaction: discord.Interaction) -> None:
-        """Atualiza o embed do painel apos uma alteracao, se possivel."""
-        if hasattr(self, "update_panel"):
-            try:
-                await self.update_panel(interaction)
-            except Exception:
-                pass
+        """Atualiza o embed do painel principal com os dados mais recentes
+        (status, cargos autorizados, canal de logs), editando diretamente
+        a mensagem guardada em self.panel_message. Funciona tanto quando
+        chamado por um botao do proprio painel quanto por um sub-painel
+        (ex.: RoleConfigView, apos Adicionar Cargo / Editar Lista)."""
+        message = self.panel_message
+        if message is None:
+            return
+
+        guild = getattr(message, "guild", None) or interaction.guild
+        if guild is None:
+            return
+
+        try:
+            embed = await self.build_embed(guild)
+            await message.edit(embed=embed, view=self)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -656,6 +888,7 @@ class ProtecaoCargosCog(commands.Cog):
         guild: discord.Guild,
         cache: dict,
         infrator: discord.abc.User,
+        target: discord.abc.User,
         action: str,
         restored_roles: list[discord.Role],
         authorized_role: Optional[discord.Role],
@@ -670,28 +903,58 @@ class ProtecaoCargosCog(commands.Cog):
         except (discord.NotFound, discord.Forbidden):
             return
 
-        embed = discord.Embed(title="Protecao de Cargos", color=0xFFFFFF)
+        embed = discord.Embed(color=EMBED_COLOR)
+
+        icon_url = guild.icon.url if guild.icon else _bot_thumbnail(self.bot)
+        embed.set_author(name=f"{guild.name} - Protecao de Cargos", icon_url=icon_url)
+
         embed.add_field(
-            name="Infrator",
+            name="Infrator:",
             value=f"Tag: {infrator}\nID: {infrator.id}",
             inline=False,
         )
+
         acao_label = "adicionar" if action == "add" else "remover"
         embed.add_field(
-            name=f"Tentou {acao_label} cargos de:",
-            value=f"Tag: {infrator}\nID: {infrator.id}",
+            name=f"Tentou {acao_label} cargos em:",
+            value=f"Tag: {target}\nID: {target.id}",
             inline=False,
         )
-        restaurados_label = "Cargos removidos" if action == "add" else "Cargos restaurados"
+
+        cargos_label = (
+            "Cargos removidos (nao permitidos):"
+            if action == "add"
+            else "Cargos restaurados (nao permitidos):"
+        )
         embed.add_field(
-            name=restaurados_label,
+            name=cargos_label,
             value=", ".join(r.mention for r in restored_roles) if restored_roles else "Nenhum",
             inline=False,
         )
-        embed.add_field(name="Motivo", value=reason, inline=False)
+
+        embed.add_field(
+            name="Cargo de permissao:",
+            value=authorized_role.mention if authorized_role else "Nenhum",
+            inline=False,
+        )
+
+        embed.add_field(name="Motivo:", value=reason, inline=False)
+
+        embed.set_footer(text="Protecao aplicada - Cargos nao permitidos")
+        embed.timestamp = discord.utils.utcnow()
 
         try:
-            await channel.send(embed=embed)
+            # Usa o sistema central de envio (webhook com identidade do
+            # servidor se configurado em "appearance"), conforme o padrao
+            # definido em bot.py, em vez de channel.send() direto.
+            #
+            # NOTA: enviamos via "embeds=[embed]" (lista) e nao "embed=embed".
+            # O guild_send() do bot.py faz
+            #   channel.send(embed=embed, embeds=embeds or [], ...)
+            # o que sempre lanca TypeError('Cannot mix embed and embeds')
+            # quando "embed" e passado, pois "embeds or []" nunca fica None.
+            # Passando so "embeds=[...]" evitamos esse bug sem editar bot.py.
+            await self.bot.guild_send(channel, embeds=[embed])
         except discord.HTTPException:
             pass
 
@@ -715,11 +978,12 @@ class ProtecaoCargosCog(commands.Cog):
         moderator = await self._get_responsible_moderator(guild, after)
         if moderator is None or moderator.id == self.bot.user.id:
             return
-        if moderator.id == after.id:
-            # Auto-atribuicao (ex: cargos de reacao) nao e tratada aqui.
-            return
-        if moderator.guild_permissions.administrator:
-            return
+        # Nao ha excecao para administradores nem para auto-atribuicao:
+        # se o autor da alteracao (mesmo que seja o proprio alvo, dando ou
+        # tirando cargos de si mesmo) nao possuir um cargo autorizado com
+        # permissao para o(s) cargo(s) em questao, a alteracao e sempre
+        # revertida, independentemente de quaisquer outras permissoes que
+        # ele tenha no servidor.
 
         authorized_roles: dict[int, set] = cache.get("authorized_roles", {})
         moderator_role_ids = {r.id for r in moderator.roles}
@@ -731,6 +995,8 @@ class ProtecaoCargosCog(commands.Cog):
                 if matching_authorized_role is None:
                     matching_authorized_role = guild.get_role(role_id)
 
+        # Se o moderador nao possui NENHUM cargo autorizado, ele nao tem
+        # permissao alguma para gerir cargos manualmente ("no dedo").
         unauthorized_added = [
             rid for rid in added_ids if rid not in allowed_managed_ids
         ]
@@ -768,18 +1034,19 @@ class ProtecaoCargosCog(commands.Cog):
 
         if unauthorized_added and not unauthorized_removed:
             action = "add"
-            reason = "Utilizador nao possui cargo com permissao para adicionar cargos"
+            reason = "Usuario tentou adicionar cargos que nao estao na sua lista de permissoes"
         elif unauthorized_removed and not unauthorized_added:
             action = "remove"
-            reason = "Utilizador nao possui cargo com permissao para remover cargos"
+            reason = "Usuario tentou remover cargos que nao estao na sua lista de permissoes"
         else:
             action = "add"
-            reason = "Utilizador nao possui cargo com permissao para alterar cargos"
+            reason = "Usuario tentou alterar cargos que nao estao na sua lista de permissoes"
 
         await self._send_log(
             guild,
             cache,
             moderator,
+            after,
             action,
             restored,
             matching_authorized_role,

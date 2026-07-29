@@ -3,17 +3,22 @@ config_warns.py - Modulo de Advertencias (OrionBot)
 
 Sistema de advertencias com 3 cargos progressivos.
 Apos 3 advertencias o membro e punido com a acao definida.
+
+Comandos (prefixo, sem slash):
+  - !adv <membro> [motivo]   -> aplica uma advertencia
+  - !advrm <membro>          -> remove a ultima advertencia do membro
 """
 from __future__ import annotations
 
 import asyncio
 import copy
-import re
 from datetime import datetime, timezone
 from typing import Any
 
 import discord
 from discord.ext import commands
+
+from bot.utils.bot_permissions import BotPermissionError, bot_permission
 
 # ---------------------------------------------------------------------------
 # Registro no menu
@@ -134,7 +139,8 @@ def _build_main_embed(guild: discord.Guild, bot: Any, cfg: dict[str, Any]) -> di
         value=(
             "Defina os cargos de advertencia e a acao. Apos o membro\n"
             "acumular 3 advertencias, sera punido de acordo com a acao\n"
-            "definida!"
+            "definida!\n\n"
+            "Comandos: `!adv <membro> [motivo]` e `!advrm <membro>`."
         ),
         inline=False,
     )
@@ -738,66 +744,72 @@ async def _notificar_membro(
         pass
 
 
+async def _notificar_remocao(
+    alvo: discord.Member,
+    guild: discord.Guild,
+    warns: int,
+) -> None:
+    """DM ao membro avisando que uma advertencia foi removida."""
+    embed = discord.Embed(
+        title=f"Uma advertencia sua em {guild.name} foi removida",
+        color=0x248046,
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed.add_field(name="Advertencias Restantes", value=f"`{warns}/3`", inline=True)
+    if guild.icon:
+        embed.set_footer(text=guild.name, icon_url=guild.icon.url)
+    try:
+        await alvo.send(embed=embed)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
-# Cog — comandos /warn /unwarn /warns
+# Cog — comandos !adv / !advrm (prefixo, sem slash)
 # ---------------------------------------------------------------------------
 
 class WarnsListener(commands.Cog):
     def __init__(self, bot: Any) -> None:
         self.bot = bot
 
-    # ── /warn ────────────────────────────────────────────────────
-    @discord.app_commands.command(name="warn", description="Advertir um membro.")
-    @discord.app_commands.describe(
-        membro="Membro a ser advertido",
-        motivo="Motivo da advertencia",
-    )
-    @discord.app_commands.default_permissions(moderate_members=True)
-    async def cmd_warn(
+    # ── !adv <membro> [motivo] ─────────────────────────────────────
+    @commands.command(name="adv", aliases=("warn", "advertencia"))
+    @commands.guild_only()
+    @bot_permission("advertencias", default_permissions=("moderate_members",))
+    async def cmd_adv(
         self,
-        interaction: discord.Interaction,
+        ctx: commands.Context,
         membro: discord.Member,
+        *,
         motivo: str = "Sem motivo.",
     ) -> None:
-        guild = interaction.guild
+        guild = ctx.guild
         cfg   = _cfg(self.bot, guild.id)
 
         if not cfg.get("enabled", False):
-            await interaction.response.send_message(
-                "O sistema de advertencias esta desativado. Ative-o no painel de configuracoes.",
-                ephemeral=True,
-            )
+            await ctx.reply("O sistema de advertencias esta desativado. Ative-o no painel de configuracoes.")
             return
 
         if membro.bot:
-            await interaction.response.send_message(
-                "Nao e possivel advertir bots.",
-                ephemeral=True,
-            )
+            await ctx.reply("Nao e possivel advertir bots.")
             return
 
-        if membro.top_role >= interaction.user.top_role and interaction.user.id != guild.owner_id:
-            await interaction.response.send_message(
-                "Voce nao pode advertir um membro com cargo igual ou superior ao seu.",
-                ephemeral=True,
-            )
+        if membro.top_role >= ctx.author.top_role and ctx.author.id != guild.owner_id:
+            await ctx.reply("Voce nao pode advertir um membro com cargo igual ou superior ao seu.")
             return
 
-        warns_db  = cfg.setdefault("warns", {})
-        atual     = warns_db.get(str(membro.id), 0)
+        warns_db = cfg.setdefault("warns", {})
+        atual    = warns_db.get(str(membro.id), 0)
 
         if atual >= 3:
-            await interaction.response.send_message(
-                f"{membro.mention} ja possui 3 advertencias. Use `/unwarn` para remover antes de adicionar novas.",
-                ephemeral=True,
+            await ctx.reply(
+                f"{membro.mention} ja possui 3 advertencias. Use `!advrm {membro.mention}` para remover antes de adicionar novas."
             )
             return
 
         novo = atual + 1
         warns_db[str(membro.id)] = novo
         _save(self.bot)
-
-        await interaction.response.defer(ephemeral=True)
 
         # Atribuir cargo
         await _aplicar_cargo(guild, membro, cfg, novo)
@@ -811,7 +823,7 @@ class WarnsListener(commands.Cog):
             )
 
         # Log + DM
-        await _enviar_log(guild, self.bot, cfg, interaction.user, membro, novo, motivo, acao_resultado)
+        await _enviar_log(guild, self.bot, cfg, ctx.author, membro, novo, motivo, acao_resultado)
         await _notificar_membro(membro, guild, novo, motivo, acao_resultado)
 
         # Resposta ao moderador
@@ -830,27 +842,20 @@ class WarnsListener(commands.Cog):
         if membro.avatar:
             embed.set_thumbnail(url=membro.avatar.url)
 
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await ctx.reply(embed=embed)
 
-    # ── /unwarn ───────────────────────────────────────────────────
-    @discord.app_commands.command(name="unwarn", description="Remover uma advertencia de um membro.")
-    @discord.app_commands.describe(membro="Membro a ter advertencia removida")
-    @discord.app_commands.default_permissions(moderate_members=True)
-    async def cmd_unwarn(
-        self,
-        interaction: discord.Interaction,
-        membro: discord.Member,
-    ) -> None:
-        guild    = interaction.guild
+    # ── !advrm <membro> ─────────────────────────────────────────────
+    @commands.command(name="advrm", aliases=("unwarn", "removeradvertencia"))
+    @commands.guild_only()
+    @bot_permission("advertencias", default_permissions=("moderate_members",))
+    async def cmd_advrm(self, ctx: commands.Context, membro: discord.Member) -> None:
+        guild    = ctx.guild
         cfg      = _cfg(self.bot, guild.id)
         warns_db = cfg.setdefault("warns", {})
         atual    = warns_db.get(str(membro.id), 0)
 
         if atual <= 0:
-            await interaction.response.send_message(
-                f"{membro.mention} nao possui advertencias.",
-                ephemeral=True,
-            )
+            await ctx.reply(f"{membro.mention} nao possui advertencias.")
             return
 
         novo = atual - 1
@@ -860,11 +865,8 @@ class WarnsListener(commands.Cog):
             warns_db[str(membro.id)] = novo
         _save(self.bot)
 
-        await interaction.response.defer(ephemeral=True)
-
         # Remover todos os cargos de advertencia e reatribuir o correto
         if novo == 0:
-            # Remover todos
             for slot in [1, 2, 3]:
                 role_id = cfg.get(f"cargo_adv{slot}")
                 if role_id:
@@ -876,6 +878,8 @@ class WarnsListener(commands.Cog):
                             pass
         else:
             await _aplicar_cargo(guild, membro, cfg, novo)
+
+        await _notificar_remocao(membro, guild, novo)
 
         embed = discord.Embed(
             title="Advertencia Removida",
@@ -889,48 +893,27 @@ class WarnsListener(commands.Cog):
         if membro.avatar:
             embed.set_thumbnail(url=membro.avatar.url)
 
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await ctx.reply(embed=embed)
 
-    # ── /warns ────────────────────────────────────────────────────
-    @discord.app_commands.command(name="warns", description="Ver advertencias de um membro.")
-    @discord.app_commands.describe(membro="Membro a consultar (deixe vazio para ver as suas)")
-    async def cmd_warns(
-        self,
-        interaction: discord.Interaction,
-        membro: discord.Member | None = None,
-    ) -> None:
-        guild  = interaction.guild
-        alvo   = membro or interaction.user
-        cfg    = _cfg(self.bot, guild.id)
-        warns  = cfg.get("warns", {}).get(str(alvo.id), 0)
+    # ── Tratamento de erros comuns ───────────────────────────────────
+    async def cog_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
+        if ctx.command is None or ctx.command.name not in ("adv", "advrm"):
+            raise error
 
-        # Verificar cargos atribuidos
-        cargos_ativos = []
-        for slot in [1, 2, 3]:
-            role_id = cfg.get(f"cargo_adv{slot}")
-            if role_id:
-                role = guild.get_role(role_id)
-                if role and role in alvo.roles:
-                    cargos_ativos.append(role.mention)
-
-        color = 0xED4245 if warns >= 3 else (0xFEE75C if warns >= 1 else 0x248046)
-        embed = discord.Embed(
-            title=f"Advertencias de {alvo.display_name}",
-            color=color,
-            timestamp=datetime.now(timezone.utc),
-        )
-        embed.add_field(name="Total",        value=f"`{warns}/3`",                    inline=True)
-        embed.add_field(
-            name="Cargos Ativos",
-            value=", ".join(cargos_ativos) if cargos_ativos else "`Nenhum`",
-            inline=True,
-        )
-        if guild.icon:
-            embed.set_footer(text=guild.name, icon_url=guild.icon.url)
-        if alvo.avatar:
-            embed.set_thumbnail(url=alvo.avatar.url)
-
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        if isinstance(error, (commands.MissingPermissions, BotPermissionError)):
+            await ctx.reply("Voce precisa da permissao `Moderar Membros` para usar este comando.")
+            return
+        if isinstance(error, commands.MemberNotFound):
+            await ctx.reply("Membro nao encontrado. Mencione o membro ou use o ID.")
+            return
+        if isinstance(error, commands.MissingRequiredArgument):
+            uso = {
+                "adv": "`!adv <@membro> [motivo]`",
+                "advrm": "`!advrm <@membro>`",
+            }.get(ctx.command.name, f"`!{ctx.command.name}`")
+            await ctx.reply(f"Uso correto: {uso}")
+            return
+        raise error
 
     # ── Comando de painel (fallback) ──────────────────────────────
     @commands.hybrid_command(name="warnpanel", description="Abre o painel de configuracao de advertencias.")

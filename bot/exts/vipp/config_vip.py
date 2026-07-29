@@ -1016,7 +1016,7 @@ class MemberCardView(discord.ui.View):
 # ---------------------------------------------------------------------------
 
 
-class VipCog(commands.Cog):
+class VipCog(commands.Cog, name="VippVipCog"):
     """Remove automaticamente cargos VIP expirados e regista no canal de logs."""
 
     def __init__(self, bot: commands.Bot) -> None:

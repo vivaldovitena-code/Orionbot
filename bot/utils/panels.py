@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Awaitable, Mapping
+from typing import Any, Callable, Optional
 
 import discord
 
 from bot.bot import OrionBot
 from bot.embed import make_embed
 from bot.exts.backend.menu import BackToModuleButton, ConfigPanelView, HomeButton
+
+# Assinatura esperada para um "embed_builder" customizado de um modulo:
+#   async def build_panel(guild: discord.Guild, bot: OrionBot, config: Mapping) -> discord.Embed
+EmbedBuilder = Callable[[discord.Guild, OrionBot, Mapping[str, Any]], Awaitable[discord.Embed]]
 
 
 def section_embed(
@@ -55,15 +59,8 @@ class ToggleEnabledButton(discord.ui.Button):
         section["enabled"] = not bool(section.get("enabled", True))
         view.bot.save_guild_config()
 
-        config = view.bot.get_guild_config(interaction.guild.id)
-        embed = section_embed(
-            view.bot,
-            interaction.guild,
-            section=view.section,
-            title=view.title_text,
-            description=view.description,
-            config=config,
-        )
+        embed = await view.build_embed(interaction.guild)
+        view.panel_message = interaction.message
         await interaction.response.edit_message(embed=embed, view=view)
 
 
@@ -78,15 +75,8 @@ class ResetButton(discord.ui.Button):
             return
 
         view.bot.update_guild_config(interaction.guild.id, view.section, dict(view.defaults))
-        config = view.bot.get_guild_config(interaction.guild.id)
-        embed = section_embed(
-            view.bot,
-            interaction.guild,
-            section=view.section,
-            title=view.title_text,
-            description=view.description,
-            config=config,
-        )
+        embed = await view.build_embed(interaction.guild)
+        view.panel_message = interaction.message
         await interaction.response.edit_message(embed=embed, view=view)
 
 
@@ -101,17 +91,46 @@ class SectionConfigView(ConfigPanelView):
         title: str,
         description: str,
         defaults: Mapping[str, Any] | None = None,
+        embed_builder: Optional[EmbedBuilder] = None,
     ) -> None:
         super().__init__(bot, owner_id, module_slug)
         self.section = section
         self.title_text = title
         self.description = description
         self.defaults = dict(defaults or {"enabled": True})
+
+        # Callback opcional, especifico de cada modulo, para construir um
+        # embed "rico" (com status, contadores, etc). Se nao for passado,
+        # cai no comportamento antigo (section_embed simples). Isso mantem
+        # 100% de compatibilidade com modulos que nao passam embed_builder.
+        self.embed_builder = embed_builder
+
+        # Mensagem do painel principal. E preenchida automaticamente pelos
+        # botoes nativos (Ativar/Desativar, Resetar) e pode ser preenchida
+        # manualmente por sub-paineis para permitir refresh em tempo real
+        # (ver refresh_panel() nos modulos que precisam disso).
+        self.panel_message: Optional[discord.Message] = None
+
         self.add_item(ToggleEnabledButton())
         # EditJsonButton NAO e adicionado aqui
         self.add_item(ResetButton())
         self.add_item(BackToModuleButton(module_slug))
         self.add_item(HomeButton())
+
+    async def build_embed(self, guild: discord.Guild) -> discord.Embed:
+        """Constroi o embed atual do painel, usando o embed_builder do
+        modulo se houver, ou o section_embed simples como fallback."""
+        config = self.bot.get_guild_config(guild.id)
+        if self.embed_builder is not None:
+            return await self.embed_builder(guild, self.bot, config)
+        return section_embed(
+            self.bot,
+            guild,
+            section=self.section,
+            title=self.title_text,
+            description=self.description,
+            config=config,
+        )
 
 
 async def build_section_panel(

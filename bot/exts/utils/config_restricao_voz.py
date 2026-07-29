@@ -3,6 +3,15 @@ from __future__ import annotations
 # ===========================================================================
 # config_restricao_voz.py — Sistema de Restrição de Usuários em Chamadas de Voz
 # ===========================================================================
+# Impede que dois membros específicos entrem no mesmo canal de voz ao mesmo
+# tempo. O segundo a entrar é desconectado automaticamente.
+#
+# CORREÇÃO: discord.py 2.7.1 faz Item._run_checks() chamar
+# self._parent._run_checks() — mas discord.ui.View não define esse método.
+# O monkey-patch do menu.py só injeta nas views do menu central.
+# Solução: BaseView define _run_checks() corretamente para todas as views
+# deste módulo, eliminando o AttributeError permanentemente.
+# ===========================================================================
 
 import asyncio
 import copy
@@ -16,13 +25,13 @@ from bot.utils.panels import SectionConfigView
 log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Metadados
+# Metadados do módulo
 # ---------------------------------------------------------------------------
 
-MENU_INFO   = {"name": "Restrição de Voz", "description": "Restrições de usuários em chamadas de voz"}
+MENU_INFO   = {"name": "Restricao de Voz", "description": "Restricoes de usuarios em chamadas de voz"}
 SECTION     = "restricao_voz"
-TITLE       = "Restrições de Usuários"
-DESCRIPTION = "Gerencie restrições que impedem dois membros de entrarem no mesmo canal de voz."
+TITLE       = "Restricoes de Usuarios"
+DESCRIPTION = "Gerencie restricoes que impedem dois membros de entrarem no mesmo canal de voz."
 
 DEFAULTS: dict = {
     "enabled":           False,
@@ -33,7 +42,7 @@ DEFAULTS: dict = {
 }
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Helpers de configuração
 # ---------------------------------------------------------------------------
 
 def _cfg(bot, guild_id: int) -> dict:
@@ -58,8 +67,7 @@ def _fmt_ch(guild: discord.Guild, ch_id: int | None) -> str:
 def _has_perm(member: discord.Member, cfg: dict) -> bool:
     if member.guild_permissions.administrator:
         return True
-    allowed = set(cfg.get("allowed_role_ids", []))
-    return bool(allowed & {r.id for r in member.roles})
+    return bool(set(cfg.get("allowed_role_ids", [])) & {r.id for r in member.roles})
 
 
 def _find_restriction(cfg: dict, id_a: int, id_b: int) -> int | None:
@@ -69,34 +77,53 @@ def _find_restriction(cfg: dict, id_a: int, id_b: int) -> int | None:
     return None
 
 
-async def _resolve_member(
-    guild: discord.Guild,
-    raw: str,
-) -> discord.Member | None:
-    """
-    Resolve uma string (menção, ID ou nome) para discord.Member.
-    Tenta cache primeiro, depois fetch HTTP.
-    """
-    # Remove <@> de menção
+async def _fetch_member(guild: discord.Guild, raw: str) -> discord.Member | None:
+    """Resolve menção, ID ou nome para discord.Member via cache + fetch HTTP."""
     clean = raw.strip().lstrip("<@").rstrip(">").replace("!", "")
-
-    # Tenta por ID
     if clean.isdigit():
         m = guild.get_member(int(clean))
         if m:
             return m
         try:
             return await guild.fetch_member(int(clean))
-        except discord.NotFound:
+        except (discord.NotFound, discord.HTTPException):
             return None
-
-    # Tenta por nome/display_name (case-insensitive)
     lower = raw.lower()
-    for m in guild.members:
-        if m.name.lower() == lower or m.display_name.lower() == lower:
-            return m
+    return next(
+        (m for m in guild.members
+         if m.name.lower() == lower or m.display_name.lower() == lower),
+        None,
+    )
 
-    return None
+
+# ===========================================================================
+# BaseView — resolve o AttributeError '_run_checks' do discord.py 2.7.1
+#
+# Em discord.py 2.7.1, Item._run_checks() chama self._parent._run_checks(),
+# mas discord.ui.View não define esse método — apenas o monkey-patch do
+# menu.py o injeta, e apenas nas views que passam pelo roteador do menu.
+#
+# BaseView define _run_checks() com a assinatura correta esperada pelo
+# Item._run_checks(), delegando para interaction_check() da subclasse.
+# Todas as views deste módulo herdam de BaseView.
+# ===========================================================================
+
+class BaseView(discord.ui.View):
+    """
+    View base que define _run_checks() para compatibilidade com discord.py 2.7.1.
+    Subclasses sobrescrevem interaction_check() para controle de acesso.
+    """
+
+    async def _run_checks(self, interaction: discord.Interaction) -> bool:
+        """
+        Chamado por Item._run_checks() antes de executar o callback.
+        Delega para interaction_check() que cada subclasse implementa.
+        """
+        return await self.interaction_check(interaction)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        # Padrão: permite tudo. Subclasses sobrescrevem.
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -121,9 +148,9 @@ async def build_panel(guild: discord.Guild, bot, config: dict) -> discord.Embed:
     embed.add_field(
         name="Observacoes:",
         value=(
-            "Por favor, configure os canais bloqueados e os cargos permitidos "
-            "para utilizar o comando `!resetcall`. Isso garantira que apenas "
-            "usuarios autorizados possam acessar essa funcionalidade."
+            "Configure os canais bloqueados e os cargos permitidos para "
+            "utilizar o comando `!resetcall`. Apenas usuarios autorizados "
+            "poderao acessar essa funcionalidade."
         ),
         inline=False,
     )
@@ -137,14 +164,7 @@ async def build_panel(guild: discord.Guild, bot, config: dict) -> discord.Embed:
 
 
 # ===========================================================================
-# Painel !resetcall — flow via wait_for (sem UserSelect)
-# ===========================================================================
-#
-# Por que wait_for em vez de UserSelect?
-# UserSelect retorna discord.User (sem dados de guild) para membros fora do
-# cache, e interaction.response.defer() em selects de mensagens públicas tem
-# comportamento inconsistente entre versões do discord.py 2.x.
-# O padrão wait_for é o usado em todo o OrionBot e não tem esses problemas.
+# Painel de criação de restrição — _ResetCallView
 # ===========================================================================
 
 def _build_resetcall_embed(
@@ -153,7 +173,6 @@ def _build_resetcall_embed(
     member1: discord.Member | None,
     member2: discord.Member | None,
     motivo: str,
-    estado: str = "",
 ) -> discord.Embed:
     embed = discord.Embed(
         title=f"Adicionar Restricoes - {guild.name}",
@@ -168,30 +187,28 @@ def _build_resetcall_embed(
         membros_txt += f"{member1.mention} (`{member1.id}`)\n"
     if member2:
         membros_txt += f"{member2.mention} (`{member2.id}`)\n"
-    if not membros_txt:
-        membros_txt = "Nenhum membro adicionado"
 
-    embed.add_field(name="Membros:", value=membros_txt.strip(), inline=False)
+    embed.add_field(
+        name="Membros:",
+        value=membros_txt.strip() or "Nenhum membro adicionado",
+        inline=False,
+    )
     embed.add_field(
         name="Informacoes",
         value=(
             f"Usuario: {member1.mention if member1 else 'Nenhum membro selecionado'}\n"
-            f"Motivo: {motivo if motivo else 'Nenhum motivo inserido'}"
+            f"Motivo: {motivo or 'Nenhum motivo inserido'}"
         ),
         inline=False,
     )
     embed.add_field(
         name="Observacoes",
         value=(
-            "Voce deve selecionar dois usuarios que serao impedidos de entrar "
-            "no mesmo canal de voz. Apos a selecao, insira o motivo para a "
-            "restricao e confirme a operacao."
+            "Selecione dois usuarios que serao impedidos de entrar no mesmo "
+            "canal de voz. Insira o motivo e confirme a operacao."
         ),
         inline=False,
     )
-    if estado:
-        embed.add_field(name="Status", value=estado, inline=False)
-
     embed.set_footer(
         text=f"Comando solicitado por {requester.display_name}",
         icon_url=requester.display_avatar.url if requester.display_avatar else None,
@@ -199,11 +216,13 @@ def _build_resetcall_embed(
     return embed
 
 
-class _ResetCallView(discord.ui.View):
+class _ResetCallView(BaseView):
     """
-    Painel de criação de restrição.
-    Botões abrem flows de wait_for no canal — sem UserSelect.
+    Painel interativo de criação de restrição.
+    Herda de BaseView para ter _run_checks() definido.
+    Toda seleção de membro usa wait_for no canal — sem UserSelect/dropdowns.
     """
+
     def __init__(
         self,
         bot,
@@ -212,109 +231,83 @@ class _ResetCallView(discord.ui.View):
         panel_msg: discord.Message | None = None,
     ) -> None:
         super().__init__(timeout=300)
-        self._bot        = bot
-        self._guild      = guild
-        self._requester  = requester
-        self._panel_msg  = panel_msg   # preenchido após o send
-        self._member1: discord.Member | None = None
-        self._member2: discord.Member | None = None
-        self._motivo: str = ""
-        self._rebuild()
+        self._bot       = bot
+        self._guild     = guild
+        self._requester = requester
+        self._panel_msg = panel_msg
+        self.m1: discord.Member | None = None
+        self.m2: discord.Member | None = None
+        self.motivo: str = ""
+        self._build()
 
-    def _rebuild(self) -> None:
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self._requester.id:
+            return True
+        await interaction.response.send_message(
+            embed=discord.Embed(
+                description="Apenas o solicitante pode interagir com este painel.",
+                color=0xFFFFFF,
+            ),
+            ephemeral=True,
+        )
+        return False
+
+    def _build(self) -> None:
         self.clear_items()
-        self.add_item(_BtnAddMembro1(self))
-        self.add_item(_BtnAddMembro2(self))
-        self.add_item(_BtnAddMotivo(self))
-        self.add_item(_BtnConfirmar(self))
+        lbl1 = f"Membro 1: {self.m1.display_name}" if self.m1 else "Adicionar Membro 1"
+        lbl2 = f"Membro 2: {self.m2.display_name}" if self.m2 else "Adicionar Membro 2"
+        st1  = discord.ButtonStyle.primary   if self.m1 else discord.ButtonStyle.secondary
+        st2  = discord.ButtonStyle.primary   if self.m2 else discord.ButtonStyle.secondary
+        self.add_item(_SlotBtn(self, label=lbl1, style=st1, slot=1, row=0))
+        self.add_item(_SlotBtn(self, label=lbl2, style=st2, slot=2, row=0))
+        self.add_item(_MotivoBtn(self))
+        self.add_item(_ConfirmarBtn(self))
 
-    def embed(self, estado: str = "") -> discord.Embed:
+    def embed(self) -> discord.Embed:
         return _build_resetcall_embed(
-            self._guild, self._requester,
-            self._member1, self._member2,
-            self._motivo, estado,
+            self._guild, self._requester, self.m1, self.m2, self.motivo
         )
 
-    async def _refresh_panel(self) -> None:
-        """Edita a mensagem do painel com o embed atualizado."""
-        if self._panel_msg:
-            try:
-                self._rebuild()
-                await self._panel_msg.edit(embed=self.embed(), view=self)
-            except discord.HTTPException:
-                pass
-
-    def _check(self, interaction: discord.Interaction) -> bool:
-        return interaction.user.id == self._requester.id
+    async def _refresh(self) -> None:
+        if not self._panel_msg:
+            return
+        self._build()
+        try:
+            await self._panel_msg.edit(embed=self.embed(), view=self)
+        except discord.HTTPException:
+            pass
 
 
 # ---------------------------------------------------------------------------
-# Botão: Adicionar Membro 1
+# Botões da _ResetCallView
 # ---------------------------------------------------------------------------
 
-class _BtnAddMembro1(discord.ui.Button):
-    def __init__(self, parent: _ResetCallView) -> None:
-        label = (
-            f"Membro 1: {parent._member1.display_name}"
-            if parent._member1
-            else "Adicionar Membro 1"
-        )
-        super().__init__(
-            label=label,
-            style=discord.ButtonStyle.primary if parent._member1 else discord.ButtonStyle.secondary,
-            row=0,
-        )
+class _SlotBtn(discord.ui.Button):
+    def __init__(
+        self,
+        parent: _ResetCallView,
+        label: str,
+        style: discord.ButtonStyle,
+        slot: int,
+        row: int,
+    ) -> None:
+        super().__init__(label=label, style=style, row=row)
         self._parent = parent
+        self._slot   = slot
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not self._parent._check(interaction):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
-            return
-
         await interaction.response.defer(ephemeral=True, thinking=False)
-        await _wait_for_member(interaction, self._parent, slot=1)
+        await _wait_for_member_slot(interaction, self._parent, self._slot)
 
 
-# ---------------------------------------------------------------------------
-# Botão: Adicionar Membro 2
-# ---------------------------------------------------------------------------
-
-class _BtnAddMembro2(discord.ui.Button):
+class _MotivoBtn(discord.ui.Button):
     def __init__(self, parent: _ResetCallView) -> None:
-        label = (
-            f"Membro 2: {parent._member2.display_name}"
-            if parent._member2
-            else "Adicionar Membro 2"
-        )
-        super().__init__(
-            label=label,
-            style=discord.ButtonStyle.primary if parent._member2 else discord.ButtonStyle.secondary,
-            row=0,
-        )
+        lbl = "Motivo: definido" if parent.motivo else "Adicionar Motivo"
+        st  = discord.ButtonStyle.primary if parent.motivo else discord.ButtonStyle.secondary
+        super().__init__(label=lbl, style=st, row=1)
         self._parent = parent
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not self._parent._check(interaction):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
-            return
-
-        await interaction.response.defer(ephemeral=True, thinking=False)
-        await _wait_for_member(interaction, self._parent, slot=2)
-
-
-# ---------------------------------------------------------------------------
-# Botão: Adicionar Motivo
-# ---------------------------------------------------------------------------
-
-class _BtnAddMotivo(discord.ui.Button):
-    def __init__(self, parent: _ResetCallView) -> None:
-        super().__init__(label="Adicionar Motivo", style=discord.ButtonStyle.secondary, row=0)
-        self._parent = parent
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        if not self._parent._check(interaction):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
-            return
         await interaction.response.send_modal(_MotivoModal(self._parent))
 
 
@@ -330,31 +323,23 @@ class _MotivoModal(discord.ui.Modal, title="Motivo da Restricao"):
     def __init__(self, parent: _ResetCallView) -> None:
         super().__init__()
         self._parent = parent
-        if parent._motivo:
-            self.motivo.default = parent._motivo
+        if parent.motivo:
+            self.motivo.default = parent.motivo
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
-        self._parent._motivo = self.motivo.value.strip()
-        await self._parent._refresh_panel()
+        self._parent.motivo = self.motivo.value.strip()
+        await self._parent._refresh()
 
 
-# ---------------------------------------------------------------------------
-# Botão: Confirmar
-# ---------------------------------------------------------------------------
-
-class _BtnConfirmar(discord.ui.Button):
+class _ConfirmarBtn(discord.ui.Button):
     def __init__(self, parent: _ResetCallView) -> None:
         super().__init__(label="Confirmar", style=discord.ButtonStyle.success, row=1)
         self._parent = parent
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not self._parent._check(interaction):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
-            return
-
-        m1 = self._parent._member1
-        m2 = self._parent._member2
+        m1 = self._parent.m1
+        m2 = self._parent.m2
 
         if not m1 or not m2:
             await interaction.response.send_message(
@@ -376,7 +361,7 @@ class _BtnConfirmar(discord.ui.Button):
             )
             return
 
-        if not self._parent._motivo:
+        if not self._parent.motivo:
             await interaction.response.send_message(
                 embed=discord.Embed(
                     description="Adicione um motivo antes de confirmar.",
@@ -403,54 +388,50 @@ class _BtnConfirmar(discord.ui.Button):
         cfg["restrictions"].append({
             "member1_id": m1.id,
             "member2_id": m2.id,
-            "motivo":     self._parent._motivo,
+            "motivo":     self._parent.motivo,
         })
         _save(self._parent._bot)
 
-        confirm = discord.Embed(
+        ok_embed = discord.Embed(
             description=(
-                f"Restricao criada com sucesso entre {m1.mention} e {m2.mention}.\n"
-                f"**Motivo:** {self._parent._motivo}"
+                f"Restricao criada entre {m1.mention} e {m2.mention}.\n"
+                f"**Motivo:** {self._parent.motivo}"
             ),
             color=0xFFFFFF,
         )
         if self._parent._panel_msg:
-            await self._parent._panel_msg.edit(embed=confirm, view=None)
-        else:
-            await interaction.edit_original_response(embed=confirm, view=None)
+            try:
+                await self._parent._panel_msg.edit(embed=ok_embed, view=None)
+                return
+            except discord.HTTPException:
+                pass
+        await interaction.edit_original_response(embed=ok_embed, view=None)
 
 
 # ---------------------------------------------------------------------------
-# Helper wait_for de membro (usado pelos botões Membro 1 e 2)
+# wait_for de membro (para os _SlotBtn)
 # ---------------------------------------------------------------------------
 
-async def _wait_for_member(
+async def _wait_for_member_slot(
     interaction: discord.Interaction,
     parent: _ResetCallView,
     slot: int,
 ) -> None:
-    """
-    Envia um prompt no canal, espera o usuário mencionar ou digitar o ID
-    de um membro, resolve para discord.Member e atualiza o painel.
-    """
     channel = interaction.channel
     guild   = interaction.guild
 
     prompt = await channel.send(
         embed=discord.Embed(
             description=(
-                f"**Membro {slot}:** Mencione o membro (`@usuario`) "
-                f"ou envie o ID dele.\nDigite `cancelar` para sair."
+                f"**Membro {slot}:** Mencione (`@usuario`) ou envie o ID do membro.\n"
+                "Digite `cancelar` para sair."
             ),
             color=0xFFFFFF,
         )
     )
 
     def check(m: discord.Message) -> bool:
-        return (
-            m.author.id == parent._requester.id
-            and m.channel.id == channel.id
-        )
+        return m.author.id == parent._requester.id and m.channel.id == channel.id
 
     try:
         msg = await parent._bot.wait_for("message", check=check, timeout=60.0)
@@ -461,26 +442,22 @@ async def _wait_for_member(
             pass
         return
 
-    # Limpa mensagens do flow
-    for m in (prompt, msg):
+    for item in (prompt, msg):
         try:
-            await m.delete()
+            await item.delete()
         except discord.HTTPException:
             pass
 
     if msg.content.strip().lower() == "cancelar":
         return
 
-    # Tenta resolver via menção primeiro, depois via texto
     if msg.mentions:
-        raw_member = msg.mentions[0]
-        # fetch para garantir discord.Member com dados de guild
         try:
-            member = await guild.fetch_member(raw_member.id)
-        except discord.NotFound:
+            member = await guild.fetch_member(msg.mentions[0].id)
+        except (discord.NotFound, discord.HTTPException):
             member = None
     else:
-        member = await _resolve_member(guild, msg.content.strip())
+        member = await _fetch_member(guild, msg.content.strip())
 
     if member is None:
         err = await channel.send(
@@ -497,11 +474,11 @@ async def _wait_for_member(
         return
 
     if slot == 1:
-        parent._member1 = member
+        parent.m1 = member
     else:
-        parent._member2 = member
+        parent.m2 = member
 
-    await parent._refresh_panel()
+    await parent._refresh()
 
 
 # ===========================================================================
@@ -511,11 +488,7 @@ async def _wait_for_member(
 _PAGE_SIZE = 3
 
 
-def _build_list_embed(
-    guild: discord.Guild,
-    restrictions: list[dict],
-    page: int,
-) -> discord.Embed:
+def _list_embed(guild: discord.Guild, restrictions: list[dict], page: int) -> discord.Embed:
     total = max(1, (len(restrictions) + _PAGE_SIZE - 1) // _PAGE_SIZE)
     embed = discord.Embed(title="Lista de Restricoes", color=0xFFFFFF)
 
@@ -526,13 +499,17 @@ def _build_list_embed(
 
     start = page * _PAGE_SIZE
     for i, r in enumerate(restrictions[start : start + _PAGE_SIZE], start=start + 1):
-        m1 = guild.get_member(r["member1_id"])
-        m2 = guild.get_member(r["member2_id"])
-        n1 = m1.mention if m1 else f"`{r['member1_id']}`"
-        n2 = m2.mention if m2 else f"`{r['member2_id']}`"
+        m1  = guild.get_member(r["member1_id"])
+        m2  = guild.get_member(r["member2_id"])
+        n1  = m1.mention if m1 else f"`{r['member1_id']}`"
+        n2  = m2.mention if m2 else f"`{r['member2_id']}`"
         embed.add_field(
             name=f"Restricao {i}:",
-            value=f"Membro 1: {n1}\nMembro 2: {n2}\nMotivo: {r.get('motivo', 'Nao informado')}",
+            value=(
+                f"Membro 1: {n1}\n"
+                f"Membro 2: {n2}\n"
+                f"Motivo: {r.get('motivo', 'Nao informado')}"
+            ),
             inline=False,
         )
 
@@ -540,35 +517,43 @@ def _build_list_embed(
     return embed
 
 
-class _ListaView(discord.ui.View):
+class _ListaView(BaseView):
+    """Lista paginada — herda BaseView para ter _run_checks() definido."""
+
     def __init__(self, bot, guild: discord.Guild, owner_id: int, page: int = 0) -> None:
         super().__init__(timeout=120)
         self._bot      = bot
         self._guild    = guild
         self._owner_id = owner_id
         self._page     = page
-        self._rebuild()
+        self._build()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self._owner_id:
+            return True
+        await interaction.response.send_message(
+            embed=discord.Embed(description="Sem permissao.", color=0xFFFFFF),
+            ephemeral=True,
+        )
+        return False
 
     def _restrictions(self) -> list[dict]:
         return _cfg(self._bot, self._guild.id).get("restrictions", [])
 
-    def _total_pages(self) -> int:
+    def _total(self) -> int:
         return max(1, (len(self._restrictions()) + _PAGE_SIZE - 1) // _PAGE_SIZE)
 
-    def _rebuild(self) -> None:
+    def _build(self) -> None:
         self.clear_items()
         self.add_item(_PrevBtn(self))
         self.add_item(_NextBtn(self))
-        self.add_item(_RemoverBtn(self))
+        self.add_item(_RemBtn(self))
 
     def current_embed(self) -> discord.Embed:
-        return _build_list_embed(self._guild, self._restrictions(), self._page)
-
-    def _check(self, i: discord.Interaction) -> bool:
-        return i.user.id == self._owner_id
+        return _list_embed(self._guild, self._restrictions(), self._page)
 
     async def refresh(self, interaction: discord.Interaction) -> None:
-        self._rebuild()
+        self._build()
         await interaction.edit_original_response(embed=self.current_embed(), view=self)
 
 
@@ -578,9 +563,6 @@ class _PrevBtn(discord.ui.Button):
         self._p = p
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not self._p._check(interaction):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
-            return
         await interaction.response.defer()
         if self._p._page > 0:
             self._p._page -= 1
@@ -593,31 +575,26 @@ class _NextBtn(discord.ui.Button):
         self._p = p
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not self._p._check(interaction):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
-            return
         await interaction.response.defer()
-        if self._p._page < self._p._total_pages() - 1:
+        if self._p._page < self._p._total() - 1:
             self._p._page += 1
         await self._p.refresh(interaction)
 
 
-class _RemoverBtn(discord.ui.Button):
+class _RemBtn(discord.ui.Button):
     def __init__(self, p: _ListaView) -> None:
         super().__init__(label="Remover Restricao", style=discord.ButtonStyle.danger, row=0)
         self._p = p
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not self._p._check(interaction):
-            await interaction.response.send_message("Sem permissao.", ephemeral=True)
-            return
-
         start = self._p._page * _PAGE_SIZE
         chunk = self._p._restrictions()[start : start + _PAGE_SIZE]
 
         if not chunk:
             await interaction.response.send_message(
-                embed=discord.Embed(description="Nenhuma restricao nesta pagina.", color=0xFFFFFF),
+                embed=discord.Embed(
+                    description="Nenhuma restricao nesta pagina.", color=0xFFFFFF
+                ),
                 ephemeral=True,
             )
             return
@@ -640,20 +617,22 @@ class _RemoverBtn(discord.ui.Button):
                 description="Selecione a restricao para remover:",
                 color=0xFFFFFF,
             ),
-            view=_RemoveSelectView(self._p, options),
+            view=_RemSelectView(self._p, options),
             ephemeral=True,
         )
 
 
-class _RemoveSelectView(discord.ui.View):
+class _RemSelectView(BaseView):
+    """View ephemeral de seleção de restrição para remoção — herda BaseView."""
+
     def __init__(self, lista: _ListaView, options: list[discord.SelectOption]) -> None:
         super().__init__(timeout=60)
-        self.add_item(_RemoveSelect(lista, options))
+        self.add_item(_RemSelect(lista, options))
 
 
-class _RemoveSelect(discord.ui.Select):
+class _RemSelect(discord.ui.Select):
     def __init__(self, lista: _ListaView, options: list[discord.SelectOption]) -> None:
-        super().__init__(placeholder="Escolha a restricao para remover...", options=options, row=0)
+        super().__init__(placeholder="Escolha a restricao...", options=options, row=0)
         self._lista = lista
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -665,27 +644,25 @@ class _RemoveSelect(discord.ui.Select):
         if 0 <= idx < len(restrictions):
             removed = restrictions.pop(idx)
             _save(self._lista._bot)
-            m1 = self._lista._guild.get_member(removed["member1_id"])
-            m2 = self._lista._guild.get_member(removed["member2_id"])
-            n1 = m1.mention if m1 else f"`{removed['member1_id']}`"
-            n2 = m2.mention if m2 else f"`{removed['member2_id']}`"
-            result_text = f"Restricao entre {n1} e {n2} removida com sucesso."
+            m1   = self._lista._guild.get_member(removed["member1_id"])
+            m2   = self._lista._guild.get_member(removed["member2_id"])
+            n1   = m1.mention if m1 else f"`{removed['member1_id']}`"
+            n2   = m2.mention if m2 else f"`{removed['member2_id']}`"
+            desc = f"Restricao entre {n1} e {n2} removida com sucesso."
         else:
-            result_text = "Restricao nao encontrada."
+            desc = "Restricao nao encontrada."
 
         await interaction.edit_original_response(
-            embed=discord.Embed(description=result_text, color=0xFFFFFF),
+            embed=discord.Embed(description=desc, color=0xFFFFFF),
             view=None,
         )
-
-        # Corrige página e atualiza lista
-        if self._lista._page >= self._lista._total_pages():
-            self._lista._page = max(0, self._lista._total_pages() - 1)
+        if self._lista._page >= self._lista._total():
+            self._lista._page = max(0, self._lista._total() - 1)
         await self._lista.refresh(interaction)
 
 
 # ===========================================================================
-# ConfigView
+# ConfigView do menu central
 # ===========================================================================
 
 class ConfigView(SectionConfigView):
@@ -706,13 +683,13 @@ class ConfigView(SectionConfigView):
         cfg: dict = _cfg(self.bot, guild_id) if guild_id else {}
 
         # Row 1
-        self.add_item(_BtnCanaisVoz(self.bot, self.owner_id, self.module_slug, cfg))
-        self.add_item(_BtnCargosPermitidos(self.bot, self.owner_id, self.module_slug, cfg))
+        self.add_item(_BtnCanaisVoz(self.bot, self.owner_id, self.module_slug))
+        self.add_item(_BtnCargos(self.bot, self.owner_id, self.module_slug))
         self.add_item(_BtnCanalLogs(self.bot, self.owner_id, self.module_slug, cfg))
-        self.add_item(_BtnGerenciarMembros(self.bot, self.owner_id, self.module_slug, cfg))
+        self.add_item(_BtnGerenciar(self.bot, self.owner_id, self.module_slug))
 
         # Row 2
-        self.add_item(_BtnListarConfiguracoes(self.bot, self.owner_id, self.module_slug, cfg))
+        self.add_item(_BtnListar(self.bot, self.owner_id, self.module_slug))
         self.add_item(_BtnResetar(self.bot, self.owner_id, self.module_slug))
 
 
@@ -721,7 +698,7 @@ class ConfigView(SectionConfigView):
 # ===========================================================================
 
 class _BtnCanaisVoz(discord.ui.Button):
-    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
+    def __init__(self, bot, owner_id: int, module_slug: str) -> None:
         super().__init__(label="Canais de Voz", style=discord.ButtonStyle.secondary, row=1)
         self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug
 
@@ -736,9 +713,7 @@ class _BtnCanaisVoz(discord.ui.Button):
         prompt = await channel.send(embed=discord.Embed(
             description=(
                 "Mencione os canais de voz para monitorar.\n"
-                "- `remover #canal` para remover\n"
-                "- `todos` para monitorar todos os canais\n"
-                "- `cancelar` para sair"
+                "`remover #canal` para remover | `todos` para todos | `cancelar` para sair"
             ),
             color=0xFFFFFF,
         ))
@@ -752,11 +727,11 @@ class _BtnCanaisVoz(discord.ui.Button):
             await prompt.delete()
             return
 
-        await prompt.delete()
-        try:
-            await msg.delete()
-        except discord.HTTPException:
-            pass
+        for item in (prompt, msg):
+            try:
+                await item.delete()
+            except discord.HTTPException:
+                pass
 
         content = msg.content.strip().lower()
         cfg     = _cfg(self._bot, guild.id)
@@ -781,8 +756,8 @@ class _BtnCanaisVoz(discord.ui.Button):
         )
 
 
-class _BtnCargosPermitidos(discord.ui.Button):
-    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
+class _BtnCargos(discord.ui.Button):
+    def __init__(self, bot, owner_id: int, module_slug: str) -> None:
         super().__init__(label="Cargos Permitidos", style=discord.ButtonStyle.secondary, row=1)
         self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug
 
@@ -797,8 +772,7 @@ class _BtnCargosPermitidos(discord.ui.Button):
         prompt = await channel.send(embed=discord.Embed(
             description=(
                 "Mencione o cargo para adicionar.\n"
-                "- `remover @cargo` para remover\n"
-                "- `cancelar` para sair"
+                "`remover @cargo` para remover | `cancelar` para sair"
             ),
             color=0xFFFFFF,
         ))
@@ -812,11 +786,11 @@ class _BtnCargosPermitidos(discord.ui.Button):
             await prompt.delete()
             return
 
-        await prompt.delete()
-        try:
-            await msg.delete()
-        except discord.HTTPException:
-            pass
+        for item in (prompt, msg):
+            try:
+                await item.delete()
+            except discord.HTTPException:
+                pass
 
         content = msg.content.strip().lower()
         cfg     = _cfg(self._bot, guild.id)
@@ -887,8 +861,8 @@ class _CanalLogsModal(discord.ui.Modal, title="Definir Canal de Logs"):
         )
 
 
-class _BtnGerenciarMembros(discord.ui.Button):
-    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
+class _BtnGerenciar(discord.ui.Button):
+    def __init__(self, bot, owner_id: int, module_slug: str) -> None:
         super().__init__(label="Gerenciar Membros", style=discord.ButtonStyle.secondary, row=1)
         self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug
 
@@ -897,16 +871,13 @@ class _BtnGerenciarMembros(discord.ui.Button):
             await interaction.response.send_message("Sem permissao.", ephemeral=True)
             return
         await interaction.response.defer()
-
-        # Edita o painel para o embed do resetcall, depois guarda a msg
         view = _ResetCallView(self._bot, interaction.guild, interaction.user)
         msg  = await interaction.edit_original_response(embed=view.embed(), view=view)
-        # Injeta a referência da mensagem para edições posteriores via wait_for
         view._panel_msg = msg
 
 
-class _BtnListarConfiguracoes(discord.ui.Button):
-    def __init__(self, bot, owner_id: int, module_slug: str, cfg: dict) -> None:
+class _BtnListar(discord.ui.Button):
+    def __init__(self, bot, owner_id: int, module_slug: str) -> None:
         super().__init__(label="Listar Configuracoes", style=discord.ButtonStyle.secondary, row=2)
         self._bot = bot; self._owner_id = owner_id; self._module_slug = module_slug
 
@@ -939,7 +910,7 @@ class _BtnResetar(discord.ui.Button):
 
 
 # ===========================================================================
-# Cog — on_voice_state_update + !resetcall
+# Cog — monitoramento de voz + !resetcall
 # ===========================================================================
 
 class RestricaoVozCog(commands.Cog):
@@ -953,21 +924,18 @@ class RestricaoVozCog(commands.Cog):
         before: discord.VoiceState,
         after: discord.VoiceState,
     ) -> None:
-        # Só interessa entrada em canal
         if after.channel is None:
             return
-        # Ignora mudança de estado sem mover de canal
         if before.channel and before.channel.id == after.channel.id:
             return
 
-        guild = member.guild
-        cfg   = _cfg(self.bot, guild.id)
+        guild        = member.guild
+        cfg          = _cfg(self.bot, guild.id)
+        monitored    = cfg.get("voice_channel_ids", [])
+        restrictions = cfg.get("restrictions", [])
 
-        monitored = cfg.get("voice_channel_ids", [])
         if monitored and after.channel.id not in monitored:
             return
-
-        restrictions = cfg.get("restrictions", [])
         if not restrictions:
             return
 
@@ -977,19 +945,16 @@ class RestricaoVozCog(commands.Cog):
             pair = {r["member1_id"], r["member2_id"]}
             if member.id not in pair:
                 continue
-
             partner_id = (pair - {member.id}).pop()
             if partner_id not in members_in_vc:
                 continue
 
-            # Desconecta quem acabou de entrar
             try:
                 await member.move_to(None, reason="Restricao de voz ativa")
             except discord.HTTPException as exc:
                 log.warning("[RestricaoVoz] Falha ao desconectar %s: %s", member, exc)
                 return
 
-            # Log
             log_ch_id = cfg.get("log_channel_id")
             if log_ch_id:
                 log_ch = guild.get_channel(log_ch_id)
@@ -1018,7 +983,6 @@ class RestricaoVozCog(commands.Cog):
     @commands.command(name="resetcall")
     async def resetcall(self, ctx: commands.Context) -> None:
         cfg = _cfg(self.bot, ctx.guild.id)
-
         if not _has_perm(ctx.author, cfg):
             await ctx.send(
                 embed=discord.Embed(
@@ -1028,15 +992,12 @@ class RestricaoVozCog(commands.Cog):
                 delete_after=8,
             )
             return
-
         try:
             await ctx.message.delete()
         except discord.HTTPException:
             pass
-
         view = _ResetCallView(self.bot, ctx.guild, ctx.author)
         msg  = await ctx.send(embed=view.embed(), view=view)
-        # Injeta referência para edições via wait_for
         view._panel_msg = msg
 
 
