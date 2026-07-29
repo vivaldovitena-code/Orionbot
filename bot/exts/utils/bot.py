@@ -29,6 +29,11 @@ class BotConfiguration(commands.Cog):
             return
 
         self.bot.update_guild_config(interaction.guild.id, "prefix", novo_prefixo)
+        self.bot.update_config_section(
+            interaction.guild.id,
+            "appearance",
+            {"prefix": novo_prefixo},
+        )
         await interaction.response.send_message(
             f"Prefixo atualizado para `{novo_prefixo}` neste servidor.",
             ephemeral=True,

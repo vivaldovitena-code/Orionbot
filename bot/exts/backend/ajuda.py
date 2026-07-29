@@ -15,7 +15,7 @@ class Ajuda(commands.Cog):
 
     @commands.command(name="ajuda", aliases=("help", "comandos"))
     async def ajuda(self, ctx: commands.Context[OrionBot]) -> None:
-        embeds = build_help_embeds(self.bot)
+        embeds = build_help_embeds(self.bot, ctx.guild)
         if not embeds:
             await ctx.send("Nenhum comando de prefixo encontrado.")
             return

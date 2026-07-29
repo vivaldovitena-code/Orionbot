@@ -90,7 +90,48 @@ COMMAND_CATEGORY_OVERRIDES: dict[str, str] = {
 }
 
 DISCORD_LOGO_URL = "https://cdn.discordapp.com/embed/avatars/0.png"
-EMBED_COLOR = constants.DEFAULT_EMBED_COLOR
+
+# Cor padrão usada caso nenhuma outra fonte de cor esteja disponível.
+DEFAULT_EMBED_COLOUR = discord.Colour.blurple()
+
+
+def resolve_embed_color(bot: "OrionBot", guild: discord.Guild | None = None) -> discord.Colour:
+    """Resolve a cor a ser usada nos embeds de ajuda.
+
+    Ordem de prioridade:
+    1. Cor do cargo mais alto do bot no servidor (se houver e não for a cor padrão/preta).
+    2. Uma constante de cor definida em bot.constants (ex: EMBED_COLOUR, Colours.default, etc).
+    3. Cor padrão (blurple) como último recurso.
+    """
+    # 1. Tenta usar a cor do bot no servidor (cor do cargo mais alto colorido)
+    if guild is not None:
+        me = guild.me
+        if me is not None:
+            member_colour = me.colour
+            if member_colour != discord.Colour.default():
+                return member_colour
+
+    # 2. Tenta usar uma constante definida em bot.constants
+    for attr_name in ("EMBED_COLOUR", "EMBED_COLOR", "DEFAULT_EMBED_COLOUR", "DEFAULT_EMBED_COLOR"):
+        value = getattr(constants, attr_name, None)
+        if value is not None:
+            if isinstance(value, discord.Colour):
+                return value
+            if isinstance(value, int):
+                return discord.Colour(value)
+
+    colours_cls = getattr(constants, "Colours", None)
+    if colours_cls is not None:
+        for attr_name in ("default", "main", "embed", "blurple"):
+            value = getattr(colours_cls, attr_name, None)
+            if value is not None:
+                if isinstance(value, discord.Colour):
+                    return value
+                if isinstance(value, int):
+                    return discord.Colour(value)
+
+    # 3. Fallback final
+    return DEFAULT_EMBED_COLOUR
 
 
 def _category_from_module(module: str | None) -> str | None:
@@ -187,7 +228,7 @@ def _chunk_command_list(names: list[str], max_len: int = 1000) -> list[str]:
     return chunks
 
 
-def _build_intro(bot: OrionBot) -> str:
+def _build_intro(bot: "OrionBot") -> str:
     bot_name = bot.user.display_name if bot.user else "OrionBot"
     return (
         f"O comando **menu** na categoria principal, armazena vários sistemas e "
@@ -196,20 +237,21 @@ def _build_intro(bot: OrionBot) -> str:
     )
 
 
-def build_help_embeds(bot: OrionBot) -> list[discord.Embed]:
+def build_help_embeds(bot: "OrionBot", guild: discord.Guild | None = None) -> list[discord.Embed]:
+    embed_color = resolve_embed_color(bot, guild)
     grouped = collect_commands_by_category(bot)
     if not grouped:
         embed = discord.Embed(
             title="Lista de comandos",
             description="Nenhum comando de prefixo encontrado.",
-            colour=EMBED_COLOR,
+            colour=embed_color,
         )
         embed.set_thumbnail(url=DISCORD_LOGO_URL)
         return [embed]
 
     intro = _build_intro(bot)
     embeds: list[discord.Embed] = []
-    current = discord.Embed(title="Lista de comandos", description=intro, colour=EMBED_COLOR)
+    current = discord.Embed(title="Lista de comandos", description=intro, colour=embed_color)
     current.set_thumbnail(url=DISCORD_LOGO_URL)
 
     for category in HELP_CATEGORY_ORDER:
@@ -222,7 +264,7 @@ def build_help_embeds(bot: OrionBot) -> list[discord.Embed]:
             field_name = f"• {category}" if len(chunks) == 1 else f"• {category} ({index + 1}/{len(chunks)})"
             if len(current.fields) >= 25:
                 embeds.append(current)
-                current = discord.Embed(title="Lista de comandos (continuação)", colour=EMBED_COLOR)
+                current = discord.Embed(title="Lista de comandos (continuação)", colour=embed_color)
                 current.set_thumbnail(url=DISCORD_LOGO_URL)
 
             current.add_field(name=field_name, value=chunk, inline=False)

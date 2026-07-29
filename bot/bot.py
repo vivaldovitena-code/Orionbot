@@ -11,6 +11,8 @@ import discord
 from discord.ext import commands
 
 from bot import constants
+from bot.context import OrionContext
+from bot.utils.appearance import apply_guild_embed_color, apply_guild_embed_colors, get_guild_prefix
 from bot.utils.bot_permissions import BotPermissionError
 
 log = logging.getLogger(__name__)
@@ -21,8 +23,7 @@ async def get_prefix(bot: "OrionBot", message: discord.Message) -> list[str]:
     if message.guild is None:
         prefix = default
     else:
-        config = bot.get_guild_config(message.guild.id)
-        prefix = str(config.get("prefix") or default)
+        prefix = get_guild_prefix(bot, message.guild.id)
 
     return commands.when_mentioned_or(prefix)(bot, message)
 
@@ -45,6 +46,14 @@ class OrionBot(commands.Bot):
         self.load_guild_config()
         await self.load_discovered_extensions()
         await self.sync_command_tree()
+
+    async def get_context(
+        self,
+        message: discord.Message,
+        *,
+        cls: type[commands.Context[Any]] = OrionContext,
+    ) -> commands.Context[Any]:
+        return await super().get_context(message, cls=cls)
 
     async def on_ready(self) -> None:
         if self.user is None:
@@ -180,6 +189,9 @@ class OrionBot(commands.Bot):
         appearance = self.get_config_section(guild.id, "appearance")
         avatar_url = appearance.get("avatar_url")
         nickname   = appearance.get("nickname") or (self.user.display_name if self.user else None)
+
+        apply_guild_embed_color(self, guild, embed)
+        apply_guild_embed_colors(self, guild, embeds)
 
         if not avatar_url:
             return await channel.send(content=content, embed=embed, embeds=embeds or [], **kwargs)

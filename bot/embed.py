@@ -18,10 +18,9 @@ def parse_color(value: str) -> int:
 
 
 def get_embed_color(bot: Any, guild: discord.Guild | None) -> int:
-    if guild is None:
-        return constants.DEFAULT_EMBED_COLOR
-    config = bot.get_guild_config(guild.id)
-    return int(config.get("embed_color", constants.DEFAULT_EMBED_COLOR))
+    from bot.utils.appearance import resolve_embed_color
+
+    return resolve_embed_color(bot, guild)
 
 
 def make_embed(

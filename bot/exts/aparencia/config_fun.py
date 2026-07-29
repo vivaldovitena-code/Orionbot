@@ -170,10 +170,27 @@ FIELD_LABELS: dict[str, str] = {
 }
 
 FIELD_VALIDATE: dict[str, str] = {
+    "prefix":      "prefix",
     "embed_color": "hex",
     "avatar_url":  "url",
     "banner_url":  "url",
 }
+
+
+def _normalize_hex(value: str) -> str:
+    cleaned = value.lstrip("#").upper()
+    if len(cleaned) == 3:
+        cleaned = "".join(ch * 2 for ch in cleaned)
+    return f"#{cleaned}"
+
+
+def _is_valid_prefix(value: str) -> bool:
+    stripped = value.strip()
+    if not stripped or len(stripped) > 8:
+        return False
+    if stripped.startswith(("<@", "@", "#")):
+        return False
+    return True
 
 
 # ── Botao generico de campo ────────────────────────────────
@@ -257,11 +274,19 @@ class _FieldButton(discord.ui.Button):
         else:
             content_value = raw_content
             validation = FIELD_VALIDATE.get(self.field)
+            if validation == "prefix" and not _is_valid_prefix(content_value):
+                await interaction.followup.send(
+                    "Prefixo invalido. Use ate 8 caracteres (ex: `!`, `np!`, `?`).",
+                    ephemeral=True,
+                )
+                return
             if validation == "hex" and not _is_valid_hex(content_value):
                 await interaction.followup.send(
                     "Cor invalida. Use o formato `#RRGGBB` (ex: `#FF5733`).", ephemeral=True
                 )
                 return
+            if validation == "hex":
+                content_value = _normalize_hex(content_value)
             if validation == "url" and not _is_valid_url(content_value):
                 await interaction.followup.send(
                     "URL invalida. Certifica-te que comeca com `http://` ou `https://`.", ephemeral=True
@@ -276,6 +301,19 @@ class _FieldButton(discord.ui.Button):
         if apply_error:
             await interaction.followup.send(
                 f"**{field_label.capitalize()}** guardado, mas nao foi possivel aplicar: {apply_error}",
+                ephemeral=True,
+            )
+        elif self.field == "prefix":
+            await interaction.followup.send(
+                f"**Prefixo** actualizado para `{content_value}`. "
+                f"Os comandos passam a usar `{content_value}menu`, `{content_value}ajuda`, etc. "
+                f"O prefixo anterior deixa de funcionar neste servidor.",
+                ephemeral=True,
+            )
+        elif self.field == "embed_color":
+            await interaction.followup.send(
+                f"**Cor dos embeds** actualizada para `{content_value}`. "
+                "As proximas mensagens do bot neste servidor usarao esta cor nos embeds.",
                 ephemeral=True,
             )
         elif self.field == "avatar_url":
@@ -431,12 +469,21 @@ class AppearanceView(SectionConfigView):
         await interaction.response.edit_message(embed=embed, view=self)
 
     async def save_field(self, key: str, value: Any) -> None:
-        # Obtém a secção actual, funde com o novo valor e persiste
         cfg          = self.bot.get_guild_config(self.guild.id)
         current      = {**DEFAULTS, **cfg.get(SECTION, {})}
         current[key] = value
-        # update_guild_config(guild_id, section_key, section_value)
         self.bot.update_guild_config(self.guild.id, SECTION, current)
+
+        if key == "prefix":
+            self.bot.update_guild_config(self.guild.id, "prefix", value)
+        elif key == "embed_color" and isinstance(value, str):
+            try:
+                from bot.embed import parse_color
+
+                color_int = parse_color(value)
+                self.bot.update_guild_config(self.guild.id, "embed_color", color_int)
+            except ValueError:
+                pass
 
 
 # ── Entry-points exigidos pelo menu central ────────────────
