@@ -27,3 +27,9 @@ htmlcov/
 .vscode/
 
 uv.lock.tmp
+
+# Binarios do ffmpeg (baixar no runtime da Shardcloud)
+bot/exts/mwelcome/ffmpeg/
+
+# Bancos de dados locais
+*.db

@@ -1,0 +1,5 @@
+DISPLAY_NAME=OrionBot
+DESCRIPTION=Bot Discord modular com menu central dinamico
+MAIN=main.py
+MEMORY=1024
+VERSION=recommended
